@@ -1,5 +1,13 @@
 # ReplayGain Phase 7G boundary
 
+> **Superseded for playback:** `ReplayGainAudioSink` now applies the correction (default off).
+> The blockers below are resolved by taking the tags from the stream's own Media3 `Format`, which
+> reaches `AudioSink.configure()` in sample order with the PCM. It works on decoded PCM ahead of
+> the Spatial stage, so boosts, peak limiting, gapless transitions, and Spatial player swaps share
+> one path. Without a peak tag, boosts are not applied while clipping prevention is on. WAV (no
+> tags from Media3), R128-only files, and encoded output are left unchanged. Listening quality and
+> device CPU cost remain UNVERIFIED. The rest of this document records the Phase 7G state.
+
 FLACtify now reads ReplayGain 1.0 fields during the existing library metadata scan for the
 supported library containers (`flac`, `wav`, `ogg`, `opus`, `m4a`, and `mp3`). Opus comments use
 the existing bounded `OpusTags` reader; other supported containers use the already-redistributed

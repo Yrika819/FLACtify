@@ -23,7 +23,7 @@ data class ReplayGainTags(
 
 enum class ReplayGainSelection { TRACK, ALBUM }
 
-/** User choices are persisted, but application to playback remains deliberately unavailable. */
+/** Persisted user choices, applied to playback by [ReplayGainAudioSink]. */
 data class ReplayGainPreferences(
     val enabled: Boolean = false,
     val selection: ReplayGainSelection = ReplayGainSelection.TRACK,
@@ -31,19 +31,19 @@ data class ReplayGainPreferences(
     val preventClipping: Boolean = true
 )
 
-enum class ReplayGainCorrectionStatus {
-    DISABLED,
-    NO_TAG,
-    ACTIVE_DIAGNOSTIC_ONLY,
-    CLIPPING_GUARDED_DIAGNOSTIC_ONLY,
-    R128_ONLY,
-    UNSUPPORTED_FORMAT,
+/** The `DIAGNOSTIC_ONLY` names predate playback support; [label] is what the UI shows. */
+enum class ReplayGainCorrectionStatus(val label: String) {
+    DISABLED("オフ"),
+    NO_TAG("タグなし"),
+    ACTIVE_DIAGNOSTIC_ONLY("補正あり"),
+    CLIPPING_GUARDED_DIAGNOSTIC_ONLY("補正あり（クリップ防止で制限）"),
+    R128_ONLY("R128タグのみ（補正なし）"),
+    UNSUPPORTED_FORMAT("非対応形式"),
 }
 
 /**
- * Current-item correction shown in diagnostics. This type never mutates PCM or player volume.
- * Positive corrections cannot be represented by Media3's [Player.volume] scalar without a
- * product-owned PCM gain stage, so application stays explicitly disabled.
+ * One item's correction. Diagnostics derive it from library tags, [ReplayGainAudioSink] from the
+ * tags of the stream being played.
  */
 data class ReplayGainCorrection(
     val status: ReplayGainCorrectionStatus = ReplayGainCorrectionStatus.DISABLED,
@@ -59,8 +59,11 @@ data class ReplayGainCorrection(
     }
 }
 
-/** Framework-free calculation shared by diagnostics and unit tests. */
+/** Framework-free calculation shared by playback and diagnostics. */
 object ReplayGainCalculator {
+    /** Real recordings need far less; this only bounds corrupt tags. */
+    private const val MAX_BOOST_DB = 20.0
+
     fun calculate(
         tags: ReplayGainTags,
         preferences: ReplayGainPreferences,
@@ -94,12 +97,14 @@ object ReplayGainCalculator {
             ReplayGainSelection.TRACK -> tags.trackPeak
         }
         val requested = selectedGain + preferences.preampDb
-        val safe = if (preferences.preventClipping && selectedPeak.isUsablePeak()) {
-            minOf(requested, -20.0 * log10(selectedPeak!!))
-        } else {
-            requested
+        val limit = when {
+            !preferences.preventClipping -> MAX_BOOST_DB
+            selectedPeak.isUsablePeak() -> minOf(MAX_BOOST_DB, -20.0 * log10(selectedPeak!!))
+            // Without a peak there is no way to know that a boost is safe.
+            else -> 0.0
         }
-        val status = if (preferences.preventClipping && selectedPeak.isUsablePeak() && safe < requested) {
+        val safe = minOf(requested, limit)
+        val status = if (safe < requested) {
             ReplayGainCorrectionStatus.CLIPPING_GUARDED_DIAGNOSTIC_ONLY
         } else {
             ReplayGainCorrectionStatus.ACTIVE_DIAGNOSTIC_ONLY
@@ -111,7 +116,7 @@ object ReplayGainCalculator {
             appliedGainDb = safe,
             linearGain = 10.0.pow(safe / 20.0),
             usedPeak = selectedPeak?.takeIf { it.isUsablePeak() },
-            message = "Calculated only; playback application is unavailable"
+            message = "ライブラリのタグから計算した値です。WAVなど、再生時にタグを読めない形式には適用されません"
         )
     }
 
