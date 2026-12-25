@@ -1,6 +1,7 @@
 # Project Status
 
-Status: v3.0.0 personal-use stable release complete (2026-11-28)
+Status: v3.0.0 personal-use stable release complete (2026-11-28). v3.0.1 is prepared but not
+yet signed, tagged, or released; see [`CHANGELOG.md`](../../CHANGELOG.md).
 
 Active development baseline: the latest `main`. Create every new branch from `origin/main`.
 Phase and candidate branches named in the history sections below are not baselines.
@@ -26,11 +27,11 @@ authority for new work.
 | Item | Value |
 | --- | --- |
 | Application ID | `com.flactify` (debug suffix `.spatialdev`, isolated closure suffix `.foundationclosure`) |
-| Version | `3.0.0` (`versionCode` 18) |
+| Version | `3.0.1` (`versionCode` 19), unreleased. Latest release: `3.0.0` (`versionCode` 18) |
 | SDK levels | `compileSdk 36`, `targetSdk 36`, `minSdk 26` |
 | Playback engine | Android Media3 `1.11.1` (single engine) |
 | UI | Existing FLACtify full-player UI plus the mini-player with artwork-based dark colors |
-| Audio | Optional experimental Spatial Audio Studio backed by Steam Audio 4.8.1. ReplayGain tags are read, but no gain is applied to playback |
+| Audio | Optional experimental Spatial Audio Studio backed by Steam Audio 4.8.1. ReplayGain can be applied to playback and is off by default (PR #43) |
 | Distribution | Personal-use Release completed; no public APK/AAB; public binary-license gate remains closed |
 
 ## Open items
@@ -38,7 +39,8 @@ authority for new work.
 | Item | State |
 | --- | --- |
 | Gate 3 reconnect paused retention | OPEN RISK. The Owner accepted it as a residual risk for v3.0.0; Gate 3 is not complete and its device test is not authorized to restart. |
-| ReplayGain / EQ playback | Research only, in Draft PR #33. Not part of v3.0.0. |
+| ReplayGain verification | Merged through PR #43. Owner-reported track-change check passed; per-format and high-sample-rate device checks are not recorded. |
+| EQ playback | Research only, in Draft PR #33. |
 | Instrumentation (`androidTest`) | Compiled for v3.0.0, but the full suite was not executed, including the SharedPreferences tests. |
 | Quantitative device performance | NOT MEASURED (PSS, jank, frame time). |
 | M3U relative paths, external LRC | Known SAF-provider limits; see the Phase 8 table below. |
@@ -97,10 +99,12 @@ restarted as part of Phase 6B-2.
 
 ## Verification status
 
-The v3.0.0 rows are current. The rows for earlier phases are historical evidence.
+The v3.0.1 and v3.0.0 rows are current. The rows for earlier phases are historical evidence.
 
 | Area | State | Evidence / limit |
 | --- | --- | --- |
+| v3.0.1 changes, required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the merged heads of PR #39, #40, #41, and #43. |
+| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of the same app code. The production update from 3.0.0 has not been performed. |
 | v3.0.0 required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the approved PR #37 head `6d94f9f`. |
 | v3.0.0 Owner device validation | PASS (Owner-reported) | 56/56 in aggregate: Phase 9A 8/8, 9B 8/8, 9C 21/21, 10A-R2 9/9, 10C 10/10. |
 | v3.0.0 production update from 2.5.2 | PASS (Owner-reported) | Phase 10C: in-place update with existing data and permissions retained. |
