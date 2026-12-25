@@ -2,6 +2,7 @@ package com.flactify.viewmodel
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +44,13 @@ data class LibraryScanProgress(
     val total: Int,
     val completed: Int,
     val currentFile: String,
-    val failedFiles: List<String>
+    val failedFiles: List<String>,
+    /**
+     * Set now and then while new documents are being read: everything read so far plus the previous
+     * entries of documents that were not reached yet. It was already handed to the cache writer, so
+     * an interrupted scan continues from here instead of starting over.
+     */
+    val checkpoint: List<TrackData>? = null
 )
 
 private data class SeekableMetadata(
@@ -60,12 +67,33 @@ private data class SeekableMetadata(
     val replayGain: com.flactify.audio.ReplayGainTags
 )
 
+/** One row of a folder listing: everything the scan needs to know before opening the document. */
+private class ListedDocument(
+    val uri: Uri,
+    val name: String?,
+    val lastModified: Long,
+    val size: Long
+)
+
 /**
  * A document found by the folder walk together with its display name. Reading the name is a SAF
  * provider query, so it is taken once here and reused for sorting, progress and metadata. A name
  * that could not be read is kept as [nameFailure]: it concerns one document, not the whole walk.
+ * [listed] is present when the folder was read in one query; [file] then needs no provider call.
  */
-private class CandidateFile(val file: DocumentFile, val name: String?, val nameFailure: Exception? = null)
+private class CandidateFile(
+    val file: DocumentFile,
+    val name: String?,
+    val nameFailure: Exception? = null,
+    private val listed: ListedDocument? = null
+) {
+    val uri: Uri get() = listed?.uri ?: file.uri
+    fun lastModified(): Long = listed?.lastModified ?: file.lastModified()
+    fun length(): Long = listed?.size ?: file.length()
+}
+
+/** [failedFolders] could not be listed, so documents missing from [candidates] may still exist. */
+private class FolderWalk(val candidates: List<CandidateFile>, val failedFolders: List<String> = emptyList())
 
 class LibraryScanner(
     private val metadataExtractor: TrackMetadataExtractor?,
@@ -134,14 +162,22 @@ class LibraryScanner(
         } catch (e: Exception) {
             return@withContext LibraryScanResult(emptyList(), emptyList(), false, scanSucceeded = false, failure = e)
         }
-        val candidates = try {
-            collectCandidateFiles(root)
+        val walk = try {
+            listFolder(context, folderUri) { ensureActive() }
+                ?: FolderWalk(collectCandidateFiles(root) { ensureActive() })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return@withContext LibraryScanResult(emptyList(), emptyList(), false, scanSucceeded = false, failure = e)
         }
+        val candidates = walk.candidates
         val files = candidates.map { it.file }
+        if (files.isEmpty() && walk.failedFolders.isNotEmpty()) {
+            return@withContext LibraryScanResult(
+                emptyList(), files, false, walk.failedFolders, scanSucceeded = false,
+                failure = java.io.IOException("One or more folders could not be listed")
+            )
+        }
         if (files.isEmpty()) {
             val changed = reusableTracks.isNotEmpty()
             if (persistIfCurrent != null) {
@@ -153,7 +189,7 @@ class LibraryScanner(
         }
 
         val newParsedTracks = mutableListOf<TrackData>()
-        val failedFiles = mutableListOf<String>()
+        val failedFiles = walk.failedFolders.toMutableList()
         val cachedMap = reusableTracks.associateBy { it.uri.toString() }
         val previousMap = if (previousTracks === reusableTracks) cachedMap else {
             previousTracks.associateBy { it.uri.toString() }
@@ -161,6 +197,17 @@ class LibraryScanner(
         var hasChanges = false
         var cacheNeedsWrite = false
         var newlyRead = false
+        val visited = HashSet<String>(candidates.size * 2)
+        var uncheckpointed = 0
+        var lastCheckpointNanos = System.nanoTime()
+
+        fun persist(tracks: List<TrackData>) {
+            if (persistIfCurrent != null) {
+                persistIfCurrent(tracks)
+            } else if (shouldPersist()) {
+                saveCache(context, folderUri, tracks)
+            }
+        }
 
         // A failed document keeps its last good entry, including the old timestamp, so it stays
         // playable and the next scan tries to read it again.
@@ -172,11 +219,14 @@ class LibraryScanner(
 
         for ((index, candidate) in candidates.withIndex()) {
             ensureActive()
-            val file = candidate.file
+            val file = candidate
             val fileName = candidate.name ?: ""
             if (candidate.nameFailure != null) {
                 failedFiles.add("Unknown file: ${candidate.nameFailure.javaClass.simpleName}")
-                runCatching { file.uri }.getOrNull()?.let { keepPrevious(it, it.toString(), index) }
+                runCatching { file.uri }.getOrNull()?.let {
+                    visited += it.toString()
+                    keepPrevious(it, it.toString(), index)
+                }
                 onProgress(LibraryScanProgress(files.size, index + 1, "", failedFiles.toList()))
                 continue
             }
@@ -189,6 +239,7 @@ class LibraryScanner(
                 onProgress(LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList()))
                 continue
             }
+            visited += fileUriStr
             val cached = cachedMap[fileUriStr]
             val fileLastMod = try {
                 file.lastModified()
@@ -418,6 +469,7 @@ class LibraryScanner(
                     )
                 )
                 newlyRead = true
+                uncheckpointed++
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 if (t !is Exception) throw t
@@ -425,7 +477,28 @@ class LibraryScanner(
                 failedFiles.add(fileName.ifBlank { fileUriStr })
                 keepPrevious(file.uri, fileUriStr, index)
             }
-            onProgress(LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList()))
+            val checkpoint = if (
+                uncheckpointed > 0 && index < candidates.lastIndex &&
+                (uncheckpointed >= CHECKPOINT_TRACKS ||
+                    System.nanoTime() - lastCheckpointNanos >= CHECKPOINT_INTERVAL_NANOS)
+            ) {
+                val pending = previousMap.filterKeys { it !in visited }.values
+                (newParsedTracks + pending).also {
+                    persist(it)
+                    uncheckpointed = 0
+                    lastCheckpointNanos = System.nanoTime()
+                }
+            } else null
+            onProgress(
+                LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList(), checkpoint)
+            )
+        }
+
+        if (walk.failedFolders.isNotEmpty()) {
+            // A folder that could not be listed is not an empty folder: keep what was known.
+            previousMap.filterKeys { it !in visited }.values.forEach { previous ->
+                newParsedTracks.add(previous.copy(originalIndex = newParsedTracks.size))
+            }
         }
 
         val libraryChanged = hasChanges || reusableTracks.size != newParsedTracks.size || reusableTracks.isEmpty()
@@ -436,13 +509,7 @@ class LibraryScanner(
         } else {
             newlyRead || cacheNeedsWrite
         }
-        if (shouldWriteCache) {
-            if (persistIfCurrent != null) {
-                persistIfCurrent(newParsedTracks)
-            } else if (shouldPersist()) {
-                saveCache(context, folderUri, newParsedTracks)
-            }
-        }
+        if (shouldWriteCache) persist(newParsedTracks)
         if (failedFiles.isNotEmpty()) {
             return@withContext LibraryScanResult(
                 newParsedTracks, files, libraryChanged, failedFiles.toList(), scanSucceeded = false,
@@ -762,6 +829,18 @@ class LibraryScanner(
 
         fun workDirectory(context: Context): File = File(context.cacheDir, "flactify-work").apply { mkdirs() }
 
+        /** How much newly read work an interrupted scan may lose. */
+        private const val CHECKPOINT_TRACKS = 50
+        private const val CHECKPOINT_INTERVAL_NANOS = 3_000_000_000L
+
+        private val LISTING_COLUMNS = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_SIZE
+        )
+
         private const val MAX_SCAN_DEPTH = 32
         private const val MAX_SCAN_FILES = 25_000
         private const val MAX_CACHED_TRACKS = MAX_SCAN_FILES
@@ -769,7 +848,7 @@ class LibraryScanner(
     }
 
     fun collectAudioFiles(dir: DocumentFile): List<DocumentFile> {
-        return collectCandidateFiles(dir).filter { candidate ->
+        return collectCandidateFiles(dir) {}.filter { candidate ->
             candidate.nameFailure?.let { throw it }
             val name = candidate.name?.lowercase() ?: ""
             listOf(".mp3", ".flac", ".m4a", ".wav", ".ogg", ".opus").any(name::endsWith)
@@ -777,12 +856,87 @@ class LibraryScanner(
     }
 
     /**
+     * Lists the tree with one provider query per folder. [DocumentFile] needs a separate query for
+     * every name, type, date and size, which made checking an unchanged library slow.
+     *
+     * Document URIs are built exactly as [DocumentFile] builds them, because the cache, favorites
+     * and playlists are keyed by them. The sort matches [collectCandidateFiles].
+     *
+     * @return null when [folderUri] is not a document tree; the caller then uses [DocumentFile].
+     * @throws java.io.IOException when the selected folder itself cannot be listed.
+     */
+    private fun listFolder(context: Context, folderUri: Uri, ensureActive: () -> Unit): FolderWalk? {
+        val rootId: String? = if (DocumentsContract.isDocumentUri(context, folderUri)) {
+            DocumentsContract.getDocumentId(folderUri)
+        } else {
+            DocumentsContract.getTreeDocumentId(folderUri)
+        }
+        if (rootId == null) return null
+
+        val found = mutableListOf<ListedDocument>()
+        val failedFolders = mutableListOf<String>()
+
+        fun visit(documentId: String, folderName: String, depth: Int) {
+            if (depth > MAX_SCAN_DEPTH) {
+                throw IllegalStateException("Library folder nesting exceeds the $MAX_SCAN_DEPTH level limit")
+            }
+            ensureActive()
+            val folders = mutableListOf<Pair<String, String>>()
+            try {
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(folderUri, documentId)
+                val cursor = context.contentResolver.query(children, LISTING_COLUMNS, null, null, null)
+                    ?: throw java.io.IOException("The storage provider returned no listing")
+                val listed = mutableListOf<ListedDocument>()
+                cursor.use {
+                    while (it.moveToNext()) {
+                        val childId = it.getString(0) ?: continue
+                        val name = if (it.isNull(1)) null else it.getString(1)
+                        val mimeType = if (it.isNull(2)) null else it.getString(2)
+                        if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            folders += childId to name.orEmpty()
+                        } else if (!isClearlyNotAudio(mimeType)) {
+                            listed += ListedDocument(
+                                uri = DocumentsContract.buildDocumentUriUsingTree(folderUri, childId),
+                                name = name,
+                                lastModified = if (it.isNull(3)) 0L else it.getLong(3),
+                                size = if (it.isNull(4)) 0L else it.getLong(4)
+                            )
+                        }
+                    }
+                }
+                found += listed
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (depth == 0) throw java.io.IOException("フォルダを読み取れませんでした", e)
+                failedFolders += folderName.ifBlank { "Unknown folder" }
+                return
+            }
+            if (found.size > MAX_SCAN_FILES) {
+                throw IllegalStateException("Library contains more than the $MAX_SCAN_FILES file limit")
+            }
+            folders.forEach { (id, name) -> visit(id, name, depth + 1) }
+        }
+        visit(rootId, "", 0)
+
+        val candidates = found.sortedBy { it.name }.mapNotNull { document ->
+            DocumentFile.fromSingleUri(context, document.uri)
+                ?.let { CandidateFile(it, document.name, listed = document) }
+        }
+        return FolderWalk(candidates, failedFolders)
+    }
+
+    /** Covers and text files are common next to music and would otherwise be opened on every scan. */
+    private fun isClearlyNotAudio(mimeType: String?): Boolean =
+        mimeType != null && (mimeType.startsWith("image/") || mimeType.startsWith("text/"))
+
+    /**
      * Walks the tree, reads each display name once, and sorts once at the end. The sort is stable,
      * so documents with equal names stay in traversal order and unnamed documents come first.
      */
-    private fun collectCandidateFiles(dir: DocumentFile): List<CandidateFile> {
+    private fun collectCandidateFiles(dir: DocumentFile, ensureActive: () -> Unit): List<CandidateFile> {
         val found = mutableListOf<DocumentFile>()
-        collectDocuments(dir, depth = 0, result = found)
+        collectDocuments(dir, depth = 0, result = found, ensureActive)
         return found.map { file ->
             try {
                 CandidateFile(file, file.name)
@@ -794,7 +948,13 @@ class LibraryScanner(
         }.sortedBy { it.name }
     }
 
-    private fun collectDocuments(dir: DocumentFile, depth: Int, result: MutableList<DocumentFile>) {
+    private fun collectDocuments(
+        dir: DocumentFile,
+        depth: Int,
+        result: MutableList<DocumentFile>,
+        ensureActive: () -> Unit
+    ) {
+        ensureActive()
         if (depth > MAX_SCAN_DEPTH) {
             throw IllegalStateException("Library folder nesting exceeds the $MAX_SCAN_DEPTH level limit")
         }
@@ -803,7 +963,7 @@ class LibraryScanner(
         }
         dir.listFiles().forEach { file ->
             if (file.isDirectory) {
-                collectDocuments(file, depth + 1, result)
+                collectDocuments(file, depth + 1, result, ensureActive)
             } else {
                 if (result.size >= MAX_SCAN_FILES) {
                     throw IllegalStateException("Library contains more than the $MAX_SCAN_FILES file limit")

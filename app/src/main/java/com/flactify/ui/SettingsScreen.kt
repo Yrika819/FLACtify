@@ -180,7 +180,7 @@ fun SettingsScreen(
                             onClick = { viewModel.fullRescanCurrentLibrary(context) },
                             enabled = hasSelectedLibrary && !isScanning
                         ) {
-                            Text(if (isScanning) "全件を再スキャン中…" else "ライブラリを完全再スキャン")
+                            Text(if (isScanning) "曲を確認中…" else "ライブラリを完全再スキャン")
                         }
                         if (isScanning && scanTotal > 0) {
                             LinearProgressIndicator(

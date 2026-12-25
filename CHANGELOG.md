@@ -9,11 +9,16 @@ personal-use release; it was not published for general public distribution.
 
 Fixed:
 
+- Songs added to the folder show up when returning to the app. Until now the folder was checked
+  only once per process start, so nothing happened while the app stayed in memory.
+- An interrupted import keeps the songs it already read and continues from there. Songs appear
+  while a long scan is still running.
 - Playing an album right after launch no longer has its queue replaced by the whole library
   when startup validation finishes (#40).
 - Shuffle and repeat are kept after the app process ends (#40).
-- Library scans read each document name once and sort once, instead of querying the storage
-  provider on every comparison (#39).
+- Library scans list each folder with one storage-provider query, instead of querying on every
+  name comparison and for every property of every file (first step in #39).
+- A folder that cannot be listed no longer looks like an empty one: its known songs are kept.
 - One unreadable file no longer discards the whole scan. Readable tracks are kept and the failed
   files are listed (#39).
 - Playback requests audio focus, so it yields to other apps and calls, and it pauses when wired,
@@ -23,22 +28,26 @@ Fixed:
 
 Added:
 
+- The library has a button that checks for new songs, shows progress while it runs, and reports
+  how many songs were added or removed.
 - ReplayGain can be applied to playback, with peak-based clipping prevention. It is off by
   default. It uses the existing ReplayGain switch, so anyone who had already enabled that switch
   for diagnostics will hear a volume change after updating. WAV files are not corrected (#43).
 
 Verification and limits:
 
-- The combined change passes 551 JVM tests. Each PR passed Android validation, CodeQL,
-  fresh-extraction compliance, and LGPL relink before it was merged.
+- The combined change passes 564 JVM tests. PR #39, #40, #41, and #43 each passed
+  Android validation, CodeQL, fresh-extraction compliance, and LGPL relink before it was merged.
 - The Owner reported that all six requested Pixel 7a checks passed on a debug build of the same
-  app code: startup queue, shuffle retention, yielding to another app, output removal, switching
-  spatial audio during playback, and ReplayGain track changes.
+  app code, before the library refresh change: startup queue, shuffle retention, yielding to
+  another app, output removal, switching spatial audio during playback, and ReplayGain track
+  changes.
 - Existing JVM tests failed intermittently in 2 of 14 full runs of the combined code. One cause
   is a race in the test, which also reproduces on the 3.0.0 code when the superseded scan is
   delayed. The cause of the uncaught exceptions reported by the other tests is not known.
-- Library scan time and other performance metrics were not measured on a device. Gate 3 reconnect
-  paused-retention remains an unresolved conditional risk.
+- The library refresh change still needs a device check. Library scan time and other
+  performance metrics were not measured on a device. Gate 3 reconnect paused-retention remains
+  an unresolved conditional risk.
 - Not yet signed, tagged, or installed as a production update. Distribution stays limited to
   Owner-authorized personal use.
 

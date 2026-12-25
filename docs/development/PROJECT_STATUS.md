@@ -104,7 +104,7 @@ The v3.0.1 and v3.0.0 rows are current. The rows for earlier phases are historic
 | Area | State | Evidence / limit |
 | --- | --- | --- |
 | v3.0.1 changes, required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the merged heads of PR #39, #40, #41, and #43. |
-| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of the same app code. The production update from 3.0.0 has not been performed. |
+| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of PR #39, #40, #41, and #43. The later library refresh change is not covered. The production update from 3.0.0 has not been performed. |
 | v3.0.0 required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the approved PR #37 head `6d94f9f`. |
 | v3.0.0 Owner device validation | PASS (Owner-reported) | 56/56 in aggregate: Phase 9A 8/8, 9B 8/8, 9C 21/21, 10A-R2 9/9, 10C 10/10. |
 | v3.0.0 production update from 2.5.2 | PASS (Owner-reported) | Phase 10C: in-place update with existing data and permissions retained. |

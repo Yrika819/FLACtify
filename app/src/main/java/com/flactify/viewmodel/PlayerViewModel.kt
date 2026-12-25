@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.ViewModel
@@ -262,6 +263,14 @@ class PlayerViewModel : ViewModel() {
     /** Changes after a successful full scan so player-side document caches refresh without rescanning. */
     private val _libraryRefreshGeneration = MutableStateFlow(0L)
     val libraryRefreshGeneration: StateFlow<Long> = _libraryRefreshGeneration
+
+    /** Outcome of the last [refreshLibrary] worth telling the user, until the screen consumes it. */
+    private val _libraryRefreshResult = MutableStateFlow<LibraryRefreshResult?>(null)
+    val libraryRefreshResult: StateFlow<LibraryRefreshResult?> = _libraryRefreshResult
+    private var lastLibraryCheckMs: Long? = null
+    /** The default queue misses the latest library changes because it was playing at the time. */
+    private var defaultQueueOutdated = false
+    internal var elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime
 
     /** Projection of the service-owned Media3 queue for queue surfaces; never used as playback state. */
     private val _playbackQueue = MutableStateFlow(PlaybackQueueSnapshot())
@@ -1121,11 +1130,7 @@ class PlayerViewModel : ViewModel() {
                 val result = scanner().fullRescan(
                     appContext,
                     uri,
-                    onProgress = { progress ->
-                        synchronized(libraryCommitLock) {
-                            if (libraryGeneration.get() == generation) applyScanProgress(progress)
-                        }
-                    },
+                    onProgress = { progress -> applyScanProgress(progress, uri, generation) },
                     shouldPersist = { isCurrentLibraryGeneration(generation) },
                     persistIfCurrent = { tracksToSave ->
                         saveCacheIfCurrent(appContext, uri, generation, tracksToSave)
@@ -1174,6 +1179,7 @@ class PlayerViewModel : ViewModel() {
 
     private suspend fun performDirectoryLoad(appContext: Context, uri: Uri, generation: Long) {
         if (!beginScanForGeneration(generation)) return
+        var adopted = false
         try {
             // Requesting a persistable grant is not a folder switch. Keep the previous
             // library, queue, URI and edit capability until the requested tree scans. The grant
@@ -1191,8 +1197,13 @@ class PlayerViewModel : ViewModel() {
             val result = scanner().scan(
                 appContext, uri, cachedTracks,
                 onProgress = { progress ->
-                    synchronized(libraryCommitLock) {
-                        if (libraryGeneration.get() == generation) applyScanProgress(progress)
+                    applyScanProgress(progress, uri, generation) { checkpoint ->
+                        // Songs of the new folder are on screen and in the cache now, so the switch
+                        // is real: remember it, or an interrupted import would start from scratch.
+                        if (!adopted) {
+                            adopted = true
+                            adoptFolder(uri, generation, checkpoint, cachedTracks.isEmpty())
+                        }
                     }
                 },
                 shouldPersist = { isCurrentLibraryGeneration(generation) },
@@ -1222,7 +1233,11 @@ class PlayerViewModel : ViewModel() {
                 synchronized(libraryCommitLock) {
                     if (libraryGeneration.get() == generation) {
                         publishLibraryGroups(groups)
-                        setupPlayerPlaylist(tracks, forceRandom = cachedTracks.isEmpty())
+                        if (adopted) {
+                            updateDefaultQueue(tracks)
+                        } else {
+                            setupPlayerPlaylist(tracks, forceRandom = cachedTracks.isEmpty())
+                        }
                         sharedPreferences?.edit()?.putString("last_uri", uri.toString())?.apply()
                         _canEditMetadata.value = canEdit
                         currentCacheSnapshot = LibraryCacheSnapshot(uri, tracks)
@@ -1310,11 +1325,7 @@ class PlayerViewModel : ViewModel() {
 
             val result = scanner().scan(
                 appContext, uri, cachedTracks,
-                onProgress = { progress ->
-                    synchronized(libraryCommitLock) {
-                        if (libraryGeneration.get() == generation) applyScanProgress(progress)
-                    }
-                },
+                onProgress = { progress -> applyScanProgress(progress, uri, generation) },
                 shouldPersist = { isCurrentLibraryGeneration(generation) },
                 persistIfCurrent = { tracksToSave ->
                     saveCacheIfCurrent(appContext, uri, generation, tracksToSave)
@@ -1368,6 +1379,148 @@ class PlayerViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Checks the current folder for added, changed and removed songs, reading only the difference.
+     *
+     * The process usually survives leaving the app, so startup alone would not notice new files:
+     * the screen calls this every time it becomes visible, and the library offers it as a button.
+     * It never interrupts playback, a running scan, or a tag edit.
+     */
+    fun refreshLibrary(context: Context, userInitiated: Boolean = false) {
+        // Startup validates the folder itself once the player is connected.
+        if (_startupState.value is StartupState.Initializing) return
+        if (scanJob?.isActive == true || validateJob?.isActive == true || _isSavingMetadata.value) return
+        val lastCheck = lastLibraryCheckMs
+        if (!userInitiated && lastCheck != null &&
+            elapsedRealtimeMs() - lastCheck < AUTO_REFRESH_INTERVAL_MS
+        ) return
+        val uri = sharedPreferences?.getString("last_uri", null)?.let(Uri::parse) ?: return
+        val appContext = context.applicationContext
+        val generation = nextLibraryGeneration()
+        validateJob = viewModelScope.launch {
+            performLibraryRefresh(appContext, uri, generation, userInitiated)
+        }
+    }
+
+    fun consumeLibraryRefreshResult() {
+        _libraryRefreshResult.value = null
+    }
+
+    private suspend fun performLibraryRefresh(
+        appContext: Context,
+        uri: Uri,
+        generation: Long,
+        userInitiated: Boolean
+    ) {
+        if (!beginScanForGeneration(generation)) return
+        try {
+            val cachedTracks = (currentCacheSnapshot ?: _preloadedCache.await())
+                ?.takeIf { LibraryScanner.ownsFolder(it, uri) }
+                ?.tracks
+                .orEmpty()
+            if (libraryGeneration.get() != generation) return
+            val result = scanner().scan(
+                appContext, uri, cachedTracks,
+                onProgress = { progress -> applyScanProgress(progress, uri, generation) },
+                shouldPersist = { isCurrentLibraryGeneration(generation) },
+                persistIfCurrent = { tracksToSave ->
+                    saveCacheIfCurrent(appContext, uri, generation, tracksToSave)
+                }
+            )
+            if (libraryGeneration.get() != generation) return
+            if (!result.hasUsableLibrary) {
+                val message = result.failure?.message ?: "フォルダを読み取れませんでした"
+                synchronized(libraryCommitLock) {
+                    if (libraryGeneration.get() == generation) {
+                        _scanFailures.value = result.failedFiles.ifEmpty { listOf(message) }
+                        if (userInitiated) _libraryRefreshResult.value = LibraryRefreshResult.Failed
+                    }
+                }
+                return
+            }
+
+            val tracks = result.tracks
+            val before = cachedTracks.mapTo(HashSet()) { it.uri.toString() }
+            val after = tracks.mapTo(HashSet()) { it.uri.toString() }
+            val outcome = LibraryRefreshResult.Checked(
+                added = after.count { it !in before },
+                removed = before.count { it !in after }
+            )
+            val groups = if (result.changed) {
+                withContext(Dispatchers.Default) { LibraryGrouping.group(tracks) }
+            } else null
+            val canEdit = hasPersistedWritePermission(appContext, uri)
+            withContext(Dispatchers.Main) {
+                synchronized(libraryCommitLock) {
+                    if (libraryGeneration.get() == generation) {
+                        if (groups != null) {
+                            publishLibraryGroups(groups)
+                            currentCacheSnapshot = LibraryCacheSnapshot(uri, tracks)
+                            _libraryRefreshGeneration.value += 1L
+                        }
+                        if (groups != null || defaultQueueOutdated) updateDefaultQueue(tracks)
+                        _canEditMetadata.value = canEdit
+                        _scanFailures.value = result.failedFiles
+                        _isReady.value = true
+                        _startupState.value = StartupState.Ready
+                        if (userInitiated || outcome.added > 0 || outcome.removed > 0) {
+                            _libraryRefreshResult.value = outcome
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            synchronized(libraryCommitLock) {
+                if (libraryGeneration.get() == generation) {
+                    _scanFailures.value = listOf(e.message ?: "ライブラリの読み込みに失敗しました")
+                    if (userInitiated) _libraryRefreshResult.value = LibraryRefreshResult.Failed
+                }
+            }
+        } finally {
+            endScanIndicator()
+        }
+    }
+
+    /**
+     * Publishes scan progress of [generation]. A checkpoint also shows the songs read so far, and
+     * [onCheckpoint] runs for it while the generation is still current.
+     */
+    private fun applyScanProgress(
+        progress: LibraryScanProgress,
+        uri: Uri,
+        generation: Long,
+        onCheckpoint: (List<TrackData>) -> Unit = {}
+    ) {
+        val checkpoint = progress.checkpoint
+        // Grouping is proportional work: do it on the scanning thread, before taking the lock.
+        val groups = checkpoint?.takeIf { isCurrentLibraryGeneration(generation) }?.let(LibraryGrouping::group)
+        synchronized(libraryCommitLock) {
+            if (libraryGeneration.get() != generation) return
+            applyScanProgress(progress)
+            if (checkpoint != null && groups != null) {
+                publishLibraryGroups(groups)
+                currentCacheSnapshot = LibraryCacheSnapshot(uri, checkpoint)
+                _isReady.value = true
+                onCheckpoint(checkpoint)
+            }
+        }
+    }
+
+    /** Commits a folder switch at its first checkpoint. Called with the generation still current. */
+    private fun adoptFolder(
+        uri: Uri,
+        generation: Long,
+        tracks: List<TrackData>,
+        forceRandom: Boolean
+    ) {
+        sharedPreferences?.edit()?.putString("last_uri", uri.toString())?.apply()
+        viewModelScope.launch(Dispatchers.Main) {
+            if (isCurrentLibraryGeneration(generation)) setupPlayerPlaylist(tracks, forceRandom)
+        }
+    }
+
     private fun applyScanProgress(progress: LibraryScanProgress) {
         _scanTotal.value = progress.total
         _scanCompleted.value = progress.completed
@@ -1394,6 +1547,7 @@ class PlayerViewModel : ViewModel() {
     }
 
     private fun endScanIndicator() {
+        lastLibraryCheckMs = elapsedRealtimeMs()
         if (activeScanCount.decrementAndGet() <= 0) {
             activeScanCount.set(0)
             _isScanningArtists.value = false
@@ -1466,6 +1620,15 @@ class PlayerViewModel : ViewModel() {
             return
         }
         setupPlayerPlaylist(tracks, forceRandom)
+    }
+
+    /**
+     * Brings the default library queue up to date after songs were added or removed. Rebuilding a
+     * queue interrupts the sound, so a playing one is left alone until a later check finds it idle.
+     */
+    private fun updateDefaultQueue(tracks: List<TrackData>) {
+        defaultQueueOutdated = playbackController?.player?.playWhenReady == true
+        if (!defaultQueueOutdated) setupStartupPlaylist(tracks, forceRandom = false)
     }
 
     private fun setupPlayerPlaylist(tracks: List<TrackData>, forceRandom: Boolean = false) {
@@ -2232,5 +2395,7 @@ class PlayerViewModel : ViewModel() {
     }
 
     private companion object {
+        /** Quick app switches should not list the whole folder each time. */
+        const val AUTO_REFRESH_INTERVAL_MS = 10_000L
     }
 }
