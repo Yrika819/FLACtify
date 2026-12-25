@@ -1,10 +1,12 @@
 package com.flactify.viewmodel
 
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.lifecycle.viewModelScope
 import com.flactify.PlaybackStatsBus
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import org.junit.*
@@ -64,6 +66,7 @@ class PlayerViewModelStatsTest {
         advanceUntilIdle()
 
         assertEquals(1L, viewModel.statsVersion.value)
+        viewModel.viewModelScope.cancel()
     }
 
     @Test
