@@ -57,6 +57,7 @@ import com.flactify.viewmodel.toM3uPlaylist
 import com.flactify.viewmodel.TagEditFailureCategory
 import com.flactify.viewmodel.decodeArtworkBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.nio.charset.StandardCharsets
@@ -227,6 +228,20 @@ fun LibraryScreen(
         }
     }
 
+    val refreshResult by viewModel.libraryRefreshResult.collectAsState()
+    LaunchedEffect(refreshResult) {
+        if (refreshResult != null) {
+            delay(4_000)
+            viewModel.consumeLibraryRefreshResult()
+        }
+    }
+    // Checking an unchanged folder is quick, so only a check that takes a while is announced.
+    var showScanProgress by remember { mutableStateOf(false) }
+    LaunchedEffect(isScanning) {
+        if (isScanning) delay(600)
+        showScanProgress = isScanning
+    }
+
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var showFavoritesOnly by rememberSaveable { mutableStateOf(false) }
     var sortMode by rememberSaveable { mutableStateOf(TrackSortMode.TITLE) }
@@ -337,11 +352,53 @@ fun LibraryScreen(
                             Icon(Icons.Default.ArrowBack, contentDescription = "戻る", tint = Color.White)
                         }
                     },
+                    actions = {
+                        if (selectedArtist == null && selectedAlbum == null && showPlaylistContent == null) {
+                            IconButton(
+                                onClick = { viewModel.refreshLibrary(context, userInitiated = true) },
+                                enabled = !isScanning
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "新しい曲を確認",
+                                    tint = if (isScanning) Color.Gray else Color.White
+                                )
+                            }
+                        }
+                    },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
             }
         ) { paddingValues ->
             Column(modifier = Modifier.fillMaxSize().padding(paddingValues)) {
+                if (showScanProgress && artistMap.isNotEmpty()) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        Text(
+                            if (scanTotal > 0) "曲を確認中: $scanCompleted / $scanTotal" else "曲を確認中…",
+                            color = Color.LightGray,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        if (scanTotal > 0) {
+                            LinearProgressIndicator(
+                                progress = { scanCompleted.toFloat() / scanTotal },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = Color(0xFF1DB954)
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = Color(0xFF1DB954))
+                        }
+                    }
+                } else {
+                    refreshResult?.let { result ->
+                        Text(
+                            result.message,
+                            color = Color(0xFF1DB954),
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 if (selectedArtist == null && selectedAlbum == null && showPlaylistContent == null) {
                     // ── Search bar ──
                     TextField(
