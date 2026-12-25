@@ -1,18 +1,20 @@
 # Project Status
 
-Status: Phase 8 autonomous development in progress from the accepted Phase 7G candidate
+Status: v3.0.0 personal-use stable release complete (2026-11-28)
 
-Active development baseline: `phase7g/integration` at
-`b69d1e605b0021cf816cc9330210a8fb73c4382d` (tree
-`2b9e3f50456a6b0e56b1a533cbd05f9dcc386bf6`). Phase 7G Draft PR #31 is open and unmerged.
-Phase 8 work is isolated on `phase8/autonomous-development`; `main`, v2.5.2, and PR #29–#31
-remain unchanged. See the Phase 8 record near the end of this document.
+Active development baseline: the latest `main`. Create every new branch from `origin/main`.
+Phase and candidate branches named in the history sections below are not baselines.
 
-Release code source: `26b26fec6776237346b513d36ad32fc1e3ce58a6` (`release/2.5.2-candidate`, 2026-11-28)
+| Release record | Value |
+| --- | --- |
+| Integration | PR #37, merge commit `6272f8357c4709587e3b793faa5aaad7a7b859fb` |
+| Release documents | PR #38, merge commit `78aafbde852de1c66a1122136176b1c8f7ecb41a` |
+| Tag | `v3.0.0`, pointing to the PR #38 merge commit |
+| Product APK source | `4592291a08a62dd923509d369df3b224c4b5afb3` |
 
-The finalization PR merges this source and its release records onto `main`. The `v2.5.2`
-tag targets the PR's main merge commit; app source and resources match the release code
-source above.
+See the [release decision record](../release/release-readiness-v3.0.0.md), the
+[release notes](../release/v3.0.0-release-notes-ja.md), and the
+[Owner device evaluation](../release/owner-device-evaluation.md).
 
 This document is the current public entry point for product scope, delivery state, and
 verification limits. It supersedes design-only assumptions in older, locally preserved
@@ -24,17 +26,31 @@ authority for new work.
 | Item | Value |
 | --- | --- |
 | Application ID | `com.flactify` (debug suffix `.spatialdev`, isolated closure suffix `.foundationclosure`) |
-| Version | `2.5.2` (`versionCode` 17) |
+| Version | `3.0.0` (`versionCode` 18) |
 | SDK levels | `compileSdk 36`, `targetSdk 36`, `minSdk 26` |
 | Playback engine | Android Media3 `1.11.1` (single engine) |
-| UI | Existing FLACtify full-player UI plus Phase 6B-2 mini-player MVP (PR #24) |
-| Audio | Optional experimental Spatial Audio Studio backed by Steam Audio 4.8.1 |
+| UI | Existing FLACtify full-player UI plus the mini-player with artwork-based dark colors |
+| Audio | Optional experimental Spatial Audio Studio backed by Steam Audio 4.8.1. ReplayGain tags are read, but no gain is applied to playback |
 | Distribution | Personal-use Release completed; no public APK/AAB; public binary-license gate remains closed |
+
+## Open items
+
+| Item | State |
+| --- | --- |
+| Gate 3 reconnect paused retention | OPEN RISK. The Owner accepted it as a residual risk for v3.0.0; Gate 3 is not complete and its device test is not authorized to restart. |
+| ReplayGain / EQ playback | Research only, in Draft PR #33. Not part of v3.0.0. |
+| Instrumentation (`androidTest`) | Compiled for v3.0.0, but the full suite was not executed, including the SharedPreferences tests. |
+| Quantitative device performance | NOT MEASURED (PSS, jank, frame time). |
+| M3U relative paths, external LRC | Known SAF-provider limits; see the Phase 8 table below. |
+| Public APK/AAB distribution | BLOCKED by the binary-license gate. |
+
+Work after v3.0.0 is tracked in its own pull requests. This document records it only after it
+is merged.
 
 ## Phase 6A result (merged)
 
 Phase 6A was merged through PR #19, `Phase 6A playback foundation (shuffle rounds,
-duration retention, isolated device build)`. The merge commit is the baseline above.
+duration retention, isolated device build)`.
 
 Delivered and covered by the merged test changes:
 
@@ -81,8 +97,14 @@ restarted as part of Phase 6B-2.
 
 ## Verification status
 
+The v3.0.0 rows are current. The rows for earlier phases are historical evidence.
+
 | Area | State | Evidence / limit |
 | --- | --- | --- |
+| v3.0.0 required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the approved PR #37 head `6d94f9f`. |
+| v3.0.0 Owner device validation | PASS (Owner-reported) | 56/56 in aggregate: Phase 9A 8/8, 9B 8/8, 9C 21/21, 10A-R2 9/9, 10C 10/10. |
+| v3.0.0 production update from 2.5.2 | PASS (Owner-reported) | Phase 10C: in-place update with existing data and permissions retained. |
+| v3.0.0 signed APK identity | NOT RECORDED | No signed-APK SHA-256 or certificate fingerprint was available; the unsigned hash is in the release decision record. |
 | PR #22 required CI | PASS | Android validation, CodeQL, LGPL relink, and fresh-extraction compliance all succeeded at head `8e0e597a`; 389 unit tests passed. |
 | PR #24 required CI | PASS | All six check-runs succeeded at tested head `7e23d7899480292418cc657ff1b7594ac70d39b7`. |
 | Phase 6B-2 Cloud unit tests | PASS | 393 unit tests passed in the PR validation run. |
@@ -102,13 +124,13 @@ restarted as part of Phase 6B-2.
 2. **Phase 6B-2 — Mini-player MVP:** merged through PR #24 and accepted after Owner-reported
    12/12 manual device checks. See [`MINIPLAYER_SPEC.md`](MINIPLAYER_SPEC.md). Keep the Gate 3
    risk open; the manual acceptance does not close that separate finding.
-3. **Gate 5 — UX polish and stability:** Phase 8 is authorized to improve the existing UI
-    and playback flow. Device validation remains a separate Owner gate.
+3. **Gate 5 — UX polish and stability:** the Phase 8 and Phase 9 improvements were merged
+   through PR #37. Device validation of any later change remains a separate Owner gate.
 
 
 ## Non-negotiable constraints
 
-- Do not change product behavior in the cloud-migration phase.
+- Change product behavior only within the scope the Owner has authorized.
 - Merge to `main` only through a reviewed PR and normal branch protections.
 - Do not publish APK/AAB artifacts or releases to the general public without a separate
   Owner decision and cleared binary-license gate.
@@ -119,7 +141,11 @@ restarted as part of Phase 6B-2.
 - Do not import private archive history or add the archive as a remote.
 - Device-only results must never be reported as cloud PASS.
 
-## Phase 7G and Phase 8
+## Phase 7G and Phase 8 (history, merged through PR #37)
+
+The heads of PR #29–#32 and #34–#36 are ancestors of PR #37 and reached `main` with it. This
+section keeps the record as written before that merge; its branch, PR, and "unmerged" states
+are no longer current.
 
 On 2026-11-28 the Owner accepted the Phase 7G product candidate and authorized Phase 8
 autonomous development from the exact Phase 7G HEAD above. The cumulative Phase 7G candidate
