@@ -442,8 +442,10 @@ fun LibraryScreen(
                                 modifier = Modifier.clickable { showScanFailures = !showScanFailures }
                             )
                             if (showScanFailures) {
-                                scanFailures.forEach { failedFile ->
-                                    Text("• $failedFile", color = Color(0x99FFFFFF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 160.dp)) {
+                                    items(scanFailures) { failedFile ->
+                                        Text("• $failedFile", color = Color(0x99FFFFFF), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }
