@@ -51,6 +51,13 @@ private data class SeekableMetadata(
     val replayGain: com.flactify.audio.ReplayGainTags
 )
 
+/**
+ * A document found by the folder walk together with its display name. Reading the name is a SAF
+ * provider query, so it is taken once here and reused for sorting, progress and metadata. A name
+ * that could not be read is kept as [nameFailure]: it concerns one document, not the whole walk.
+ */
+private class CandidateFile(val file: DocumentFile, val name: String?, val nameFailure: Exception? = null)
+
 /** Whether a scan may reuse entries from the persisted library snapshot. */
 enum class LibraryScanMode {
     INCREMENTAL,
@@ -124,13 +131,14 @@ class LibraryScanner(
         } catch (e: Exception) {
             return@withContext LibraryScanResult(emptyList(), emptyList(), false, scanSucceeded = false, failure = e)
         }
-        val files = try {
+        val candidates = try {
             collectCandidateFiles(root)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return@withContext LibraryScanResult(emptyList(), emptyList(), false, scanSucceeded = false, failure = e)
         }
+        val files = candidates.map { it.file }
         if (files.isEmpty()) {
             val changed = cachedTracks.isNotEmpty()
             if (persistIfCurrent != null) {
@@ -147,14 +155,12 @@ class LibraryScanner(
         var hasChanges = false
         var cacheNeedsWrite = false
 
-        for ((index, file) in files.withIndex()) {
+        for ((index, candidate) in candidates.withIndex()) {
             ensureActive()
-            val fileName = try {
-                file.name ?: ""
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failedFiles.add("Unknown file: ${e.javaClass.simpleName}")
+            val file = candidate.file
+            val fileName = candidate.name ?: ""
+            if (candidate.nameFailure != null) {
+                failedFiles.add("Unknown file: ${candidate.nameFailure.javaClass.simpleName}")
                 onProgress(LibraryScanProgress(files.size, index + 1, "", failedFiles.toList()))
                 continue
             }
@@ -366,7 +372,7 @@ class LibraryScanner(
                 }
 
                 if (artistName.isBlank()) {
-                    val rawName = file.name?.substringBeforeLast(".") ?: ""
+                    val rawName = fileName.substringBeforeLast(".")
                     if (rawName.contains(" - ")) {
                         val parts = rawName.split(" - ", limit = 2)
                         artistName = parts[0].trim()
@@ -738,20 +744,32 @@ class LibraryScanner(
     }
 
     fun collectAudioFiles(dir: DocumentFile): List<DocumentFile> {
-        return collectCandidateFiles(dir).filter { file ->
-            val name = file.name?.lowercase() ?: ""
+        return collectCandidateFiles(dir).filter { candidate ->
+            candidate.nameFailure?.let { throw it }
+            val name = candidate.name?.lowercase() ?: ""
             listOf(".mp3", ".flac", ".m4a", ".wav", ".ogg", ".opus").any(name::endsWith)
-        }
+        }.map { it.file }
     }
 
-    private fun collectCandidateFiles(dir: DocumentFile): List<DocumentFile> =
-        collectCandidateFiles(dir, depth = 0, result = mutableListOf())
+    /**
+     * Walks the tree, reads each display name once, and sorts once at the end. The sort is stable,
+     * so documents with equal names stay in traversal order and unnamed documents come first.
+     */
+    private fun collectCandidateFiles(dir: DocumentFile): List<CandidateFile> {
+        val found = mutableListOf<DocumentFile>()
+        collectDocuments(dir, depth = 0, result = found)
+        return found.map { file ->
+            try {
+                CandidateFile(file, file.name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                CandidateFile(file, name = null, nameFailure = e)
+            }
+        }.sortedBy { it.name }
+    }
 
-    private fun collectCandidateFiles(
-        dir: DocumentFile,
-        depth: Int,
-        result: MutableList<DocumentFile>
-    ): List<DocumentFile> {
+    private fun collectDocuments(dir: DocumentFile, depth: Int, result: MutableList<DocumentFile>) {
         if (depth > MAX_SCAN_DEPTH) {
             throw IllegalStateException("Library folder nesting exceeds the $MAX_SCAN_DEPTH level limit")
         }
@@ -760,7 +778,7 @@ class LibraryScanner(
         }
         dir.listFiles().forEach { file ->
             if (file.isDirectory) {
-                collectCandidateFiles(file, depth + 1, result)
+                collectDocuments(file, depth + 1, result)
             } else {
                 if (result.size >= MAX_SCAN_FILES) {
                     throw IllegalStateException("Library contains more than the $MAX_SCAN_FILES file limit")
@@ -768,6 +786,5 @@ class LibraryScanner(
                 result.add(file)
             }
         }
-        return result.sortedBy { it.name }
     }
 }
