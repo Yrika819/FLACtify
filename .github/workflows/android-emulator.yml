@@ -1,0 +1,120 @@
+name: Android emulator tests
+
+# Runs app/src/androidTest on an x86_64 emulator. This is emulator evidence only: it does not
+# replace Owner device validation and does not close Gate 3.
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - '*.gradle.kts'
+      - 'gradle.properties'
+      - 'scripts/summarize-android-tests.py'
+      - '.github/workflows/android-emulator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-emulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  instrumentation:
+    name: androidTest (${{ matrix.group }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two complementary filters, so every test runs in exactly one job. A crash of the app
+        # process ends the run of its own group only.
+        include:
+          - group: spatial-audio
+            filter: package=com.flactify.audio.spatial
+          - group: app
+            filter: notPackage=com.flactify.audio.spatial
+    env:
+      SYSTEM_IMAGE: system-images;android-34;default;x86_64
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Verify repository identity
+        run: ./scripts/verify-repo-role.sh
+
+      - name: Set up JDK
+        uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Install Android SDK prerequisites
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" \
+            "platform-tools" \
+            "emulator" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.31.6" \
+            "$SYSTEM_IMAGE" > /dev/null
+
+      - name: Build app and test APKs
+        run: ./gradlew assembleDebug assembleDebugAndroidTest
+
+      - name: Start emulator
+        timeout-minutes: 10
+        run: |
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd \
+            --force --name ci --package "$SYSTEM_IMAGE" --device pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd ci -accel on -no-window -no-audio \
+            -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 -cores 2 \
+            > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          "$adb" wait-for-device
+          until [ "$("$adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ]; do
+            sleep 2
+          done
+          for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+            "$adb" shell settings put global "$scale" 0
+          done
+          "$adb" shell getprop ro.build.fingerprint
+
+      - name: Run instrumentation tests
+        run: |
+          ./gradlew connectedDebugAndroidTest \
+            "-Pandroid.testInstrumentationRunnerArguments.${{ matrix.filter }}"
+
+      - name: Summarize results
+        if: ${{ !cancelled() }}
+        run: python3 scripts/summarize-android-tests.py app/build/outputs/androidTest-results/connected
+
+      - name: Emulator log
+        if: failure()
+        run: tail -n 100 "$RUNNER_TEMP/emulator.log" || true
+
+      # Reports only. APKs must not be uploaded while the binary-license gate is closed.
+      - name: Upload test reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: android-test-reports-${{ matrix.group }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            app/build/outputs/androidTest-results/connected/**/*.xml
+            app/build/outputs/androidTest-results/connected/**/logcat-*.txt
+            app/build/reports/androidTests/connected/**/*.html
