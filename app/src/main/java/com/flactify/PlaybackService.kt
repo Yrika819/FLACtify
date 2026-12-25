@@ -2,7 +2,6 @@ package com.flactify
 
 import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Handler
@@ -70,7 +69,7 @@ open class PlaybackService : MediaSessionService() {
     private var replayGainPreferences = ReplayGainPreferences()
     // SharedPreferences keeps only a weak reference to its listeners.
     private val replayGainPreferencesListener =
-        SharedPreferences.OnSharedPreferenceChangeListener { preferences, key ->
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { preferences, key ->
             if (key == null || key in PlaybackSettings.REPLAY_GAIN_KEYS) {
                 replayGainPreferences = PlaybackSettings.readReplayGainPreferences(preferences)
             }
@@ -780,8 +779,6 @@ open class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        getSharedPreferences(PlaybackSettings.PREFERENCES_NAME, Context.MODE_PRIVATE)
-            .unregisterOnSharedPreferenceChangeListener(replayGainPreferencesListener)
         bluetoothDisconnectMonitor?.stopObserving()
         bluetoothDisconnectMonitor = null
         cancelPendingFadeIn()
@@ -792,6 +789,8 @@ open class PlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
         if (::player.isInitialized) player.release()
+        getSharedPreferences(PlaybackSettings.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(replayGainPreferencesListener)
         super.onDestroy()
     }
 }
