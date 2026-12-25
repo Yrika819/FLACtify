@@ -149,6 +149,32 @@ class PlayerViewModelStartupCacheRestoreTest {
     }
 
     @Test
+    fun `validation with one unreadable document publishes the readable tracks as ready`() = runTest {
+        val h = Harness()
+        h.setCacheSnapshot(LibraryCacheSnapshot(h.a, trackList(h, "Old", h.aUri())))
+        h.grant(uri = h.a, read = true, write = false)
+        h.scanner.everyScan(
+            h.a,
+            success(h, "New", h.aUri()).copy(
+                files = listOf(mockk<DocumentFile>(), mockk<DocumentFile>()),
+                failedFiles = listOf("broken.flac"),
+                scanSucceeded = false,
+                failure = IllegalStateException("One or more files could not be read")
+            )
+        )
+
+        launch { h.viewModel.performRestoreStartupLibrary(h.context, h.a) }
+        awaitLibraryState(message = "the partially validated library to settle") {
+            h.viewModel.startupState.value.let { it is StartupState.Ready || it is StartupState.Error }
+        }
+        advanceUntilIdle()
+
+        assertEquals(listOf("New"), h.viewModel.trackList.value)
+        assertEquals(listOf("broken.flac"), h.viewModel.scanFailures.value)
+        assertEquals(StartupState.Ready, h.viewModel.startupState.value)
+    }
+
+    @Test
     fun `validation failure with no cache reports error and keeps an empty library`() = runTest {
         val h = Harness()
         h.setCacheSnapshot(null)

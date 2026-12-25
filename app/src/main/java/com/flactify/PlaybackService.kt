@@ -9,6 +9,7 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.MediaItem
@@ -51,10 +52,12 @@ import com.flactify.audio.spatial.SpatialPipelineInfo
 import com.flactify.audio.spatial.SpatialPipelineState
 import com.flactify.audio.spatial.SpatialPlaybackQueueState
 import com.flactify.audio.shouldPauseForBecomingNoisy
+import com.flactify.viewmodel.LibraryManager
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
 open class PlaybackService : MediaSessionService() {
@@ -76,6 +79,9 @@ open class PlaybackService : MediaSessionService() {
             cancelScheduled = mainHandler::removeCallbacks
         )
     }
+    // Statistics are one JSON document, so each write is kept off the player's thread.
+    private val statsExecutor = Executors.newSingleThreadExecutor()
+    private val playStatistics by lazy { LibraryManager(applicationContext) }
     private var spatialModeTransitionInProgress = false
     private var spatialModeTransitionCompletion: ((Boolean) -> Unit)? = null
     private var spatialModeTransitionVolume: Float? = null
@@ -325,6 +331,7 @@ open class PlaybackService : MediaSessionService() {
             )
         )
         publishPlaybackOrder(target)
+        target.addListener(PlaybackPlayCounter(::recordPlay))
         target.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 PlaybackDiagnosticsBus.resetForMediaItemTransition()
@@ -347,6 +354,14 @@ open class PlaybackService : MediaSessionService() {
                 publishPlaybackOrder(target)
             }
         })
+    }
+
+    private fun recordPlay(uri: String) {
+        statsExecutor.execute {
+            runCatching { playStatistics.recordPlay(uri) }
+                .onSuccess { PlaybackStatsBus.notifyPlayRecorded() }
+                .onFailure { Log.w("FLACtify", "Could not record a play", it) }
+        }
     }
 
     private fun publishPlaybackOrder(target: ExoPlayer) {
@@ -821,6 +836,8 @@ open class PlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
         if (::player.isInitialized) player.release()
+        // Lets an already queued write finish.
+        statsExecutor.shutdown()
         super.onDestroy()
     }
 }
