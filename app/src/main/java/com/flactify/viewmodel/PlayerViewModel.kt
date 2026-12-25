@@ -1261,7 +1261,7 @@ class PlayerViewModel : ViewModel() {
                             publishLibraryGroups(groups)
                             _isReady.value = true
                             _startupState.value = StartupState.CacheRestored(cachedTracks.size)
-                            setupPlayerPlaylist(cachedTracks, forceRandom = false)
+                            setupStartupPlaylist(cachedTracks, forceRandom = false)
                         }
                     }
                 }
@@ -1312,7 +1312,7 @@ class PlayerViewModel : ViewModel() {
                 synchronized(libraryCommitLock) {
                     if (libraryGeneration.get() == generation) {
                         publishLibraryGroups(groups)
-                        setupPlayerPlaylist(tracks, forceRandom = cachedTracks.isEmpty())
+                        setupStartupPlaylist(tracks, forceRandom = cachedTracks.isEmpty())
                         _canEditMetadata.value = canEdit
                         currentCacheSnapshot = LibraryCacheSnapshot(uri, tracks)
                         _preloadedCache.complete(currentCacheSnapshot)
@@ -1424,6 +1424,19 @@ class PlayerViewModel : ViewModel() {
         _trackList.value = groups.tracks.map { it.title }
         _artistMap.value = groups.artistMap
         _albumMap.value = groups.albumMap
+    }
+
+    /**
+     * Startup loads the library as a default queue. It may only do so while the player is empty or
+     * still holds that default; choosing another folder goes to [setupPlayerPlaylist] directly.
+     */
+    private fun setupStartupPlaylist(tracks: List<TrackData>, forceRandom: Boolean) {
+        if (playbackController?.hasQueueToPreserve() == true) {
+            // The saved queue position belongs to a queue that is no longer going to be restored.
+            shouldRestorePlaybackState = false
+            return
+        }
+        setupPlayerPlaylist(tracks, forceRandom)
     }
 
     private fun setupPlayerPlaylist(tracks: List<TrackData>, forceRandom: Boolean = false) {
