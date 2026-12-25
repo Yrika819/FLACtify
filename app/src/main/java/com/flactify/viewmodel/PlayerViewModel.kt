@@ -17,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionResult
 import com.flactify.PlaybackSettings
+import com.flactify.PlaybackStatsBus
 import com.flactify.audio.spatial.SpatialAudioMode
 import com.flactify.audio.spatial.SpatialHrtfMixPercent
 import com.flactify.audio.AudioRouteMonitor
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -350,6 +352,11 @@ class PlayerViewModel : ViewModel() {
     private val _isSavingMetadata = MutableStateFlow(false)
     val isSavingMetadata: StateFlow<Boolean> = _isSavingMetadata
     private val isSavingMetadataGuard = AtomicBoolean(false)
+    /**
+     * True until the saved position, shuffle and repeat were applied to the player, or the service
+     * turned out to have a queue whose state wins. Until then the player reports its defaults,
+     * which must not be saved over the values still waiting to be restored.
+     */
     private var shouldRestorePlaybackState = true
 
     // ── Favorites ──
@@ -433,6 +440,7 @@ class PlayerViewModel : ViewModel() {
         audioRouteMonitor?.startObserving { onRouteChanged() }
         positionPersister = PlaybackPositionPersister()
         observeMeasuredOutput()
+        observeServiceRecordedPlays()
         libraryScanner = LibraryScanner(metadataExtractor)
         sleepTimerController = SleepTimerController(viewModelScope) {
             playbackController?.pause()
@@ -479,16 +487,8 @@ class PlayerViewModel : ViewModel() {
                 persistPlaybackPosition()
                 updateTrackDetails(appContext, uri)
             },
-            onShuffleChanged = { enabled ->
-                _isShuffleMode.value = enabled
-                applyShuffleRepeatState(shuffleEnabled = enabled)
-                sharedPreferences?.edit()?.putBoolean("shuffle", enabled)?.apply()
-            },
-            onRepeatChanged = { mode ->
-                _repeatMode.value = mode
-                applyShuffleRepeatState(repeatMode = mode)
-                sharedPreferences?.edit()?.putInt("repeat", mode)?.apply()
-            },
+            onShuffleChanged = ::handleShuffleModeChanged,
+            onRepeatChanged = ::handleRepeatModeChanged,
             onProgress = { position, duration ->
                 // The position is meaningful even while the duration is still unknown (READY or
                 // paused); publish both so the time display never waits for playback to start.
@@ -582,6 +582,8 @@ class PlayerViewModel : ViewModel() {
             diagnosticsJob = null
             detailsUri = null
             detailsSettled = false
+            // The service may come back empty with default modes; the next snapshot decides.
+            shouldRestorePlaybackState = true
         }
         val transitionGeneration = current.transitionGeneration +
             if (state == SessionConnectionState.RECONNECTING && current.session != SessionConnectionState.RECONNECTING) 1L else 0L
@@ -612,6 +614,26 @@ class PlayerViewModel : ViewModel() {
         )
     }
 
+    internal fun handleShuffleModeChanged(enabled: Boolean) {
+        _isShuffleMode.value = enabled
+        applyShuffleRepeatState(shuffleEnabled = enabled)
+        if (!shouldRestorePlaybackState) saveShuffleMode(enabled)
+    }
+
+    internal fun handleRepeatModeChanged(mode: Int) {
+        _repeatMode.value = mode
+        applyShuffleRepeatState(repeatMode = mode)
+        if (!shouldRestorePlaybackState) saveRepeatMode(mode)
+    }
+
+    private fun saveShuffleMode(enabled: Boolean) {
+        sharedPreferences?.edit()?.putBoolean("shuffle", enabled)?.apply()
+    }
+
+    private fun saveRepeatMode(mode: Int) {
+        sharedPreferences?.edit()?.putInt("repeat", mode)?.apply()
+    }
+
     internal fun resynchronizeNowPlayingState(
         mediaController: MediaController,
         controllerGeneration: Long,
@@ -619,6 +641,7 @@ class PlayerViewModel : ViewModel() {
     ) {
         val previous = _nowPlayingUiState.value
         if (controllerGeneration < previous.controllerGeneration) return
+        if (mediaController.mediaItemCount > 0) shouldRestorePlaybackState = false
         val item = mediaController.currentMediaItem
         val uri = item?.localConfiguration?.uri
         val identity = if (item != null && uri != null) TrackIdentity(item.mediaId, uri) else null
@@ -1267,7 +1290,7 @@ class PlayerViewModel : ViewModel() {
                             publishLibraryGroups(groups)
                             _isReady.value = true
                             _startupState.value = StartupState.CacheRestored(cachedTracks.size)
-                            setupPlayerPlaylist(cachedTracks, forceRandom = false)
+                            setupStartupPlaylist(cachedTracks, forceRandom = false)
                         }
                     }
                 }
@@ -1318,7 +1341,7 @@ class PlayerViewModel : ViewModel() {
                 synchronized(libraryCommitLock) {
                     if (libraryGeneration.get() == generation) {
                         publishLibraryGroups(groups)
-                        setupPlayerPlaylist(tracks, forceRandom = cachedTracks.isEmpty())
+                        setupStartupPlaylist(tracks, forceRandom = cachedTracks.isEmpty())
                         _canEditMetadata.value = canEdit
                         currentCacheSnapshot = LibraryCacheSnapshot(uri, tracks)
                         _preloadedCache.complete(currentCacheSnapshot)
@@ -1432,6 +1455,19 @@ class PlayerViewModel : ViewModel() {
         _albumMap.value = groups.albumMap
     }
 
+    /**
+     * Startup loads the library as a default queue. It may only do so while the player is empty or
+     * still holds that default; choosing another folder goes to [setupPlayerPlaylist] directly.
+     */
+    private fun setupStartupPlaylist(tracks: List<TrackData>, forceRandom: Boolean) {
+        if (playbackController?.hasQueueToPreserve() == true) {
+            // The saved queue position belongs to a queue that is no longer going to be restored.
+            shouldRestorePlaybackState = false
+            return
+        }
+        setupPlayerPlaylist(tracks, forceRandom)
+    }
+
     private fun setupPlayerPlaylist(tracks: List<TrackData>, forceRandom: Boolean = false) {
         val restoreUri = if (shouldRestorePlaybackState) {
             sharedPreferences?.getString("playback_uri", null)?.let(Uri::parse)
@@ -1445,7 +1481,10 @@ class PlayerViewModel : ViewModel() {
         val restoreRepeat = if (shouldRestorePlaybackState) {
             sharedPreferences?.getInt("repeat", Player.REPEAT_MODE_OFF)
         } else null
-        playbackController?.setPlaylist(
+        val target = playbackController ?: return
+        // Without a connection nothing can be restored yet, so keep the restore pending.
+        if (target.player == null) return
+        target.setPlaylist(
             tracks = tracks,
             fileExtension = { metadataExtractor?.fileExtensionCache[it] ?: "flac" },
             mimeType = ::getMimeTypeForExtension,
@@ -1500,12 +1539,24 @@ class PlayerViewModel : ViewModel() {
     }
 
     private fun playTrackListCommon(tracks: List<TrackData>, initialIndex: Int) {
+        restorePlaybackModesIfPending()
         playbackController?.playTracks(
             tracks = tracks,
             initialIndex = initialIndex,
             fileExtension = { metadataExtractor?.fileExtensionCache[it] ?: "flac" },
             mimeType = ::getMimeTypeForExtension
         )
+    }
+
+    /** The user started a queue before startup restored one: only the saved modes still apply. */
+    private fun restorePlaybackModesIfPending() {
+        val target = playbackController ?: return
+        if (!shouldRestorePlaybackState || target.player == null) return
+        sharedPreferences?.let { preferences ->
+            target.setShuffle(preferences.getBoolean("shuffle", false))
+            target.setRepeat(preferences.getInt("repeat", Player.REPEAT_MODE_OFF))
+        }
+        shouldRestorePlaybackState = false
     }
 
     fun playPause() {
@@ -1660,17 +1711,22 @@ class PlayerViewModel : ViewModel() {
     }
 
     fun toggleShuffle() {
-        playbackController?.setShuffle(!_isShuffleMode.value)
+        val target = playbackController ?: return
+        val enabled = !_isShuffleMode.value
+        // The user's own choice replaces the saved value a pending restore would apply.
+        if (shouldRestorePlaybackState && target.player != null) saveShuffleMode(enabled)
+        target.setShuffle(enabled)
     }
 
     fun toggleRepeat() {
-        playbackController?.setRepeat(
-            when (_repeatMode.value) {
-                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                else -> Player.REPEAT_MODE_OFF
-            }
-        )
+        val target = playbackController ?: return
+        val mode = when (_repeatMode.value) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        if (shouldRestorePlaybackState && target.player != null) saveRepeatMode(mode)
+        target.setRepeat(mode)
     }
 
     fun updateTrackTags(
@@ -2067,6 +2123,13 @@ class PlayerViewModel : ViewModel() {
 
     fun notifyStatsChanged() {
         _statsVersion.value = _statsVersion.value + 1
+    }
+
+    /** The service counts automatic advances and repeats; refresh the statistics on screen. */
+    internal fun observeServiceRecordedPlays() {
+        viewModelScope.launch {
+            PlaybackStatsBus.recordedPlays.drop(1).collect { notifyStatsChanged() }
+        }
     }
 
     fun getStatsFor(uri: String): LibraryManager.PlayStats =
