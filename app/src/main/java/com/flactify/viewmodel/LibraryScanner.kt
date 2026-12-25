@@ -28,7 +28,16 @@ data class LibraryScanResult(
     val failedFiles: List<String> = emptyList(),
     val scanSucceeded: Boolean = true,
     val failure: Exception? = null
-)
+) {
+    /**
+     * Whether [tracks] may replace the current library. [scanSucceeded] means that every document
+     * was read; a folder in which only some documents failed is still usable, and [failedFiles]
+     * lists what is missing or shown from the cache. An unreadable folder, or one in which no
+     * document could be read, never replaces the library.
+     */
+    val hasUsableLibrary: Boolean
+        get() = scanSucceeded || (failedFiles.size in 1 until files.size && tracks.isNotEmpty())
+}
 
 data class LibraryScanProgress(
     val total: Int,
@@ -58,12 +67,6 @@ private data class SeekableMetadata(
  */
 private class CandidateFile(val file: DocumentFile, val name: String?, val nameFailure: Exception? = null)
 
-/** Whether a scan may reuse entries from the persisted library snapshot. */
-enum class LibraryScanMode {
-    INCREMENTAL,
-    COMPLETE
-}
-
 class LibraryScanner(
     private val metadataExtractor: TrackMetadataExtractor?,
     private val migrationWrite: (File, ByteArray) -> Unit = { file, bytes -> file.writeBytes(bytes) },
@@ -78,8 +81,7 @@ class LibraryScanner(
         shouldPersist: () -> Boolean = { true },
         persistIfCurrent: ((List<TrackData>) -> Unit)? = null
     ): LibraryScanResult = scanInternal(
-        context, folderUri, cachedTracks, onProgress, shouldPersist, persistIfCurrent,
-        LibraryScanMode.INCREMENTAL
+        context, folderUri, cachedTracks, cachedTracks, onProgress, shouldPersist, persistIfCurrent
     )
 
     /**
@@ -87,28 +89,29 @@ class LibraryScanner(
      * cache entries for this invocation, refreshing metadata and format hints for every document.
      * The caller owns any UI action that invokes it; normal scans remain incremental. This is
      * required when provider mtime and size metadata are insufficient to identify replacements.
+     * [previousTracks] is never reused for a readable document; it only keeps the entry of a
+     * document that cannot be read this time.
      */
     suspend fun fullRescan(
         context: Context,
         folderUri: Uri,
         onProgress: (LibraryScanProgress) -> Unit = {},
         shouldPersist: () -> Boolean = { true },
-        persistIfCurrent: ((List<TrackData>) -> Unit)? = null
+        persistIfCurrent: ((List<TrackData>) -> Unit)? = null,
+        previousTracks: List<TrackData> = emptyList()
     ): LibraryScanResult = scanInternal(
-        context, folderUri, emptyList(), onProgress, shouldPersist, persistIfCurrent,
-        LibraryScanMode.COMPLETE
+        context, folderUri, emptyList(), previousTracks, onProgress, shouldPersist, persistIfCurrent
     )
 
     private suspend fun scanInternal(
         context: Context,
         folderUri: Uri,
-        cachedTracks: List<TrackData>,
+        reusableTracks: List<TrackData>,
+        previousTracks: List<TrackData>,
         onProgress: (LibraryScanProgress) -> Unit,
         shouldPersist: () -> Boolean,
-        persistIfCurrent: ((List<TrackData>) -> Unit)?,
-        mode: LibraryScanMode
+        persistIfCurrent: ((List<TrackData>) -> Unit)?
     ): LibraryScanResult = withContext(Dispatchers.IO) {
-        val cacheForScan = if (mode == LibraryScanMode.COMPLETE) emptyList() else cachedTracks
         val root = try {
             DocumentFile.fromTreeUri(context, folderUri)
         } catch (e: CancellationException) {
@@ -140,7 +143,7 @@ class LibraryScanner(
         }
         val files = candidates.map { it.file }
         if (files.isEmpty()) {
-            val changed = cachedTracks.isNotEmpty()
+            val changed = reusableTracks.isNotEmpty()
             if (persistIfCurrent != null) {
                 persistIfCurrent(emptyList())
             } else if (shouldPersist()) {
@@ -151,9 +154,21 @@ class LibraryScanner(
 
         val newParsedTracks = mutableListOf<TrackData>()
         val failedFiles = mutableListOf<String>()
-        val cachedMap = cacheForScan.associateBy { it.uri.toString() }
+        val cachedMap = reusableTracks.associateBy { it.uri.toString() }
+        val previousMap = if (previousTracks === reusableTracks) cachedMap else {
+            previousTracks.associateBy { it.uri.toString() }
+        }
         var hasChanges = false
         var cacheNeedsWrite = false
+        var newlyRead = false
+
+        // A failed document keeps its last good entry, including the old timestamp, so it stays
+        // playable and the next scan tries to read it again.
+        fun keepPrevious(uri: Uri, uriString: String, index: Int) {
+            val previous = previousMap[uriString] ?: return
+            previous.formatExtension?.let { metadataExtractor?.fileExtensionCache?.putIfAbsent(uri, it) }
+            newParsedTracks.add(previous.copy(originalIndex = index))
+        }
 
         for ((index, candidate) in candidates.withIndex()) {
             ensureActive()
@@ -161,6 +176,7 @@ class LibraryScanner(
             val fileName = candidate.name ?: ""
             if (candidate.nameFailure != null) {
                 failedFiles.add("Unknown file: ${candidate.nameFailure.javaClass.simpleName}")
+                runCatching { file.uri }.getOrNull()?.let { keepPrevious(it, it.toString(), index) }
                 onProgress(LibraryScanProgress(files.size, index + 1, "", failedFiles.toList()))
                 continue
             }
@@ -180,7 +196,7 @@ class LibraryScanner(
                 throw e
             } catch (e: Exception) {
                 failedFiles.add(fileName.ifBlank { fileUriStr })
-                cached?.let { newParsedTracks.add(it.copy(originalIndex = index)) }
+                keepPrevious(file.uri, fileUriStr, index)
                 onProgress(LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList()))
                 continue
             }
@@ -218,7 +234,7 @@ class LibraryScanner(
                 // A provider read failure is not evidence that the file is unsupported. Keep
                 // the last good library entry and make the incomplete scan visible to callers.
                 failedFiles.add(fileName.ifBlank { fileUriStr })
-                cached?.let { newParsedTracks.add(it.copy(originalIndex = index)) }
+                keepPrevious(file.uri, fileUriStr, index)
                 onProgress(LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList()))
                 continue
             }
@@ -341,7 +357,7 @@ class LibraryScanner(
 
                 if (!sourceCopied) {
                     failedFiles.add(fileName.ifBlank { fileUriStr })
-                    cached?.let { newParsedTracks.add(it.copy(originalIndex = index)) }
+                    keepPrevious(file.uri, fileUriStr, index)
                     onProgress(LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList()))
                     continue
                 }
@@ -401,28 +417,37 @@ class LibraryScanner(
                         replayGainTags = replayGain
                     )
                 )
+                newlyRead = true
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
                 if (t !is Exception) throw t
                 Log.e("FLACtify", "Unable to read an audio document", t)
                 failedFiles.add(fileName.ifBlank { fileUriStr })
+                keepPrevious(file.uri, fileUriStr, index)
             }
             onProgress(LibraryScanProgress(files.size, index + 1, fileName, failedFiles.toList()))
         }
 
-        if (failedFiles.isNotEmpty()) {
-            return@withContext LibraryScanResult(
-                newParsedTracks, files, false, failedFiles.toList(), scanSucceeded = false,
-                failure = IllegalStateException("One or more files could not be read")
-            )
+        val libraryChanged = hasChanges || reusableTracks.size != newParsedTracks.size || reusableTracks.isEmpty()
+        // An incomplete scan is persisted only for what it actually read. If it merely lost entries,
+        // the cache on disk stays as it was until a scan can read the folder again.
+        val shouldWriteCache = if (failedFiles.isEmpty()) {
+            libraryChanged || cacheNeedsWrite
+        } else {
+            newlyRead || cacheNeedsWrite
         }
-        val libraryChanged = hasChanges || cacheForScan.size != newParsedTracks.size || cacheForScan.isEmpty()
-        if (libraryChanged || cacheNeedsWrite) {
+        if (shouldWriteCache) {
             if (persistIfCurrent != null) {
                 persistIfCurrent(newParsedTracks)
             } else if (shouldPersist()) {
                 saveCache(context, folderUri, newParsedTracks)
             }
+        }
+        if (failedFiles.isNotEmpty()) {
+            return@withContext LibraryScanResult(
+                newParsedTracks, files, libraryChanged, failedFiles.toList(), scanSucceeded = false,
+                failure = IllegalStateException("One or more files could not be read")
+            )
         }
         LibraryScanResult(newParsedTracks, files, libraryChanged)
     }
