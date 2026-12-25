@@ -124,6 +124,47 @@ class PlayerViewModelDirectorySwitchTest {
     }
 
     @Test
+    fun `folder switch adopts readable tracks and lists the failed documents`() = runTest {
+        val harness = Harness()
+        harness.activateA(this)
+        harness.scanner.coEveryScan(harness.b, partial("B"))
+
+        harness.viewModel.loadDirectory(harness.context, harness.b)
+        awaitLibraryState(message = "the partially read folder B to be published") {
+            harness.viewModel.trackList.value == listOf("B") && harness.lastUri == harness.b.toString()
+        }
+        advanceUntilIdle()
+
+        assertEquals(listOf("broken.flac"), harness.viewModel.scanFailures.value)
+        assertEquals(StartupState.Ready, harness.viewModel.startupState.value)
+    }
+
+    @Test
+    fun `full rescan adopts readable tracks and hands the previous library to the scanner`() = runTest {
+        val harness = Harness()
+        harness.activateA(this)
+        val previous = slot<List<TrackData>>()
+        mockkStatic(Uri::class)
+        try {
+            every { Uri.parse(harness.a.toString()) } returns harness.a
+            coEvery {
+                harness.scanner.fullRescan(any(), harness.a, any(), any(), any(), capture(previous))
+            } returns partial("A2")
+
+            harness.viewModel.fullRescanCurrentLibrary(harness.context)
+            awaitLibraryState(message = "the partially read rescan to be published") {
+                harness.viewModel.trackList.value == listOf("A2")
+            }
+            advanceUntilIdle()
+        } finally {
+            unmockkStatic(Uri::class)
+        }
+
+        assertEquals(listOf("A"), previous.captured.map { it.title })
+        assertEquals(listOf("broken.flac"), harness.viewModel.scanFailures.value)
+    }
+
+    @Test
     fun `inaccessible persisted folder at startup reports failure without committing empty library`() = runBlocking {
         val harness = Harness()
         harness.lastUri = harness.a.toString()
@@ -207,6 +248,13 @@ class PlayerViewModelDirectorySwitchTest {
         tracks = listOf(TrackData(title, "Artist", originalIndex = 0, uri = mockUri("content://track/$title"))),
         files = listOf(mockk<DocumentFile>()),
         changed = true
+    )
+
+    private fun partial(title: String) = success(title).copy(
+        files = listOf(mockk<DocumentFile>(), mockk<DocumentFile>()),
+        failedFiles = listOf("broken.flac"),
+        scanSucceeded = false,
+        failure = IllegalStateException("One or more files could not be read")
     )
 
     private fun failed(error: Exception) = LibraryScanResult(

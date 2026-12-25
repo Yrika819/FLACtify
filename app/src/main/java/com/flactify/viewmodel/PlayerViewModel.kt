@@ -1090,6 +1090,11 @@ class PlayerViewModel : ViewModel() {
             if (!beginScanForGeneration(generation)) return@launch
             try {
                 val appContext = context.applicationContext
+                val previousTracks = (currentCacheSnapshot ?: _preloadedCache.await())
+                    ?.takeIf { LibraryScanner.ownsFolder(it, uri) }
+                    ?.tracks
+                    .orEmpty()
+                if (libraryGeneration.get() != generation) return@launch
                 val result = scanner().fullRescan(
                     appContext,
                     uri,
@@ -1101,10 +1106,11 @@ class PlayerViewModel : ViewModel() {
                     shouldPersist = { isCurrentLibraryGeneration(generation) },
                     persistIfCurrent = { tracksToSave ->
                         saveCacheIfCurrent(appContext, uri, generation, tracksToSave)
-                    }
+                    },
+                    previousTracks = previousTracks
                 )
                 if (libraryGeneration.get() != generation) return@launch
-                if (!result.scanSucceeded) {
+                if (!result.hasUsableLibrary) {
                     synchronized(libraryCommitLock) {
                         if (libraryGeneration.get() == generation) {
                             _scanFailures.value = result.failedFiles.ifEmpty {
@@ -1172,7 +1178,7 @@ class PlayerViewModel : ViewModel() {
                 }
             )
             if (libraryGeneration.get() != generation) return
-            if (!result.scanSucceeded) {
+            if (!result.hasUsableLibrary) {
                 synchronized(libraryCommitLock) {
                     if (libraryGeneration.get() == generation) {
                         _scanFailures.value = result.failedFiles.ifEmpty {
@@ -1293,7 +1299,7 @@ class PlayerViewModel : ViewModel() {
             )
             if (libraryGeneration.get() != generation) return
 
-            if (!result.scanSucceeded) {
+            if (!result.hasUsableLibrary) {
                 synchronized(libraryCommitLock) {
                     if (libraryGeneration.get() == generation) {
                         val message = result.failure?.message ?: "フォルダを読み取れませんでした"
