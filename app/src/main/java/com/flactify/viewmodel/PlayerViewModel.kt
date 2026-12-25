@@ -17,6 +17,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionResult
 import com.flactify.PlaybackSettings
+import com.flactify.PlaybackStatsBus
 import com.flactify.audio.spatial.SpatialAudioMode
 import com.flactify.audio.spatial.SpatialHrtfMixPercent
 import com.flactify.audio.AudioRouteMonitor
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -438,6 +440,7 @@ class PlayerViewModel : ViewModel() {
         audioRouteMonitor?.startObserving { onRouteChanged() }
         positionPersister = PlaybackPositionPersister()
         observeMeasuredOutput()
+        observeServiceRecordedPlays()
         libraryScanner = LibraryScanner(metadataExtractor)
         sleepTimerController = SleepTimerController(viewModelScope) {
             playbackController?.pause()
@@ -2114,6 +2117,13 @@ class PlayerViewModel : ViewModel() {
 
     fun notifyStatsChanged() {
         _statsVersion.value = _statsVersion.value + 1
+    }
+
+    /** The service counts automatic advances and repeats; refresh the statistics on screen. */
+    internal fun observeServiceRecordedPlays() {
+        viewModelScope.launch {
+            PlaybackStatsBus.recordedPlays.drop(1).collect { notifyStatsChanged() }
+        }
     }
 
     fun getStatsFor(uri: String): LibraryManager.PlayStats =
