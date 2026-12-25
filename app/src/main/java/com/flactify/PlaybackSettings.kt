@@ -13,6 +13,13 @@ object PlaybackSettings {
     const val REPLAY_GAIN_PREAMP_DB_KEY = "replay_gain_preamp_db"
     const val REPLAY_GAIN_PREVENT_CLIPPING_KEY = "replay_gain_prevent_clipping"
 
+    val REPLAY_GAIN_KEYS = setOf(
+        REPLAY_GAIN_ENABLED_KEY,
+        REPLAY_GAIN_SELECTION_KEY,
+        REPLAY_GAIN_PREAMP_DB_KEY,
+        REPLAY_GAIN_PREVENT_CLIPPING_KEY
+    )
+
     val REPLAY_GAIN_DEFAULTS = ReplayGainPreferences()
 
     fun readReplayGainPreferences(

@@ -36,6 +36,7 @@ import com.flactify.audio.PlaybackAudioFocus
 import com.flactify.audio.PlaybackAudioObserver
 import com.flactify.audio.PlaybackDiagnosticsBus
 import com.flactify.audio.PlaybackOrderInfo
+import com.flactify.audio.ReplayGainPreferences
 import com.flactify.audio.spatial.FlactifyRenderersFactory
 import com.flactify.audio.spatial.NativeSpatialEngine
 import com.flactify.audio.spatial.SpatialAudioMode
@@ -72,6 +73,16 @@ open class PlaybackService : MediaSessionService() {
     private var spatialPipelineGeneration: Long = 0L
     private var nextSpatialPipelineGeneration: Long = 0L
     private val spatialPlaybackQueueState = SpatialPlaybackQueueState()
+    /** Written on the main thread, read by the playback thread of every player this owns. */
+    @Volatile
+    private var replayGainPreferences = ReplayGainPreferences()
+    // SharedPreferences keeps only a weak reference to its listeners.
+    private val replayGainPreferencesListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { preferences, key ->
+            if (key == null || key in PlaybackSettings.REPLAY_GAIN_KEYS) {
+                replayGainPreferences = PlaybackSettings.readReplayGainPreferences(preferences)
+            }
+        }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val spatialGainRamp by lazy {
         SpatialGainRamp(
@@ -224,6 +235,10 @@ open class PlaybackService : MediaSessionService() {
             SpatialHrtfMixPercent.MIN_PERCENT,
             SpatialHrtfMixPercent.MAX_PERCENT
         )
+        getSharedPreferences(PlaybackSettings.PREFERENCES_NAME, Context.MODE_PRIVATE).also {
+            replayGainPreferences = PlaybackSettings.readReplayGainPreferences(it)
+            it.registerOnSharedPreferenceChangeListener(replayGainPreferencesListener)
+        }
         player = buildPlayer(spatialAudioMode, spatialAudioHrtfMixPercent)
         attachPlaybackObservers(player)
         bluetoothDisconnectMonitor = AudioRouteMonitor(this).also { monitor ->
@@ -299,7 +314,9 @@ open class PlaybackService : MediaSessionService() {
 
         return ExoPlayer.Builder(
             this,
-            FlactifyRenderersFactory(this, eosDrainState, mode, spatialPlaybackQueueState)
+            FlactifyRenderersFactory(this, eosDrainState, mode, spatialPlaybackQueueState) {
+                replayGainPreferences
+            }
         )
             .setAudioOutputProvider(
                 SpatialAudioOutputProvider(
@@ -836,6 +853,8 @@ open class PlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
         if (::player.isInitialized) player.release()
+        getSharedPreferences(PlaybackSettings.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(replayGainPreferencesListener)
         // Lets an already queued write finish.
         statsExecutor.shutdown()
         super.onDestroy()

@@ -213,9 +213,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("タグを診断", color = Color.White, fontSize = 14.sp)
+                                Text("曲ごとの音量差を補正", color = Color.White, fontSize = 14.sp)
                                 Text(
-                                    "既定ではオフ。現在の曲の補正値だけを表示し、再生音量には適用しません。",
+                                    "ReplayGainタグを使って再生音量をそろえます。既定ではオフ。タグのない曲とWAVは補正しません。",
                                     color = Color(0xCCFFFFFF), fontSize = 12.sp, lineHeight = 18.sp
                                 )
                             }
