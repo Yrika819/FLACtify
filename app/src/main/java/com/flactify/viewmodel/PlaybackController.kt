@@ -427,12 +427,12 @@ class PlaybackController(
         if (currentIndex !in 0 until mediaController.mediaItemCount) return -1
         val newIndex = desired.indexOfFirst { it.hasSameIdentityAs(current) }
         if (newIndex < 0) return -1
-        if (currentIndex + 1 < mediaController.mediaItemCount) {
-            mediaController.removeMediaItems(currentIndex + 1, mediaController.mediaItemCount)
-        }
-        if (currentIndex > 0) mediaController.removeMediaItems(0, currentIndex)
-        if (newIndex + 1 < desired.size) mediaController.addMediaItems(desired.subList(newIndex + 1, desired.size))
-        if (newIndex > 0) mediaController.addMediaItems(0, desired.subList(0, newIndex))
+        // Each side changes in one step. With a separate removal, a track that ends in between would
+        // find nothing after it and stop the playback.
+        mediaController.replaceMediaItems(
+            currentIndex + 1, mediaController.mediaItemCount, desired.subList(newIndex + 1, desired.size)
+        )
+        mediaController.replaceMediaItems(0, currentIndex, desired.subList(0, newIndex))
         // Does nothing unless the player had stopped after an error.
         mediaController.prepare()
         return newIndex

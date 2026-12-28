@@ -41,6 +41,7 @@ class PlayerViewModelStartupQueueOwnershipTest {
         assertEquals(42_000L, h.session.positionMs)
         assertTrue(h.session.playing)
         assertEquals("playback must not be interrupted", 0, h.session.interruptions)
+        assertTrue("a song that ends meanwhile must have a next one", !h.session.lastInQueueWhilePlaying)
     }
 
     @Test
