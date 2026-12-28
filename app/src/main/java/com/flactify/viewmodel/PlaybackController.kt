@@ -181,6 +181,11 @@ class PlaybackController(
         object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (player !== mediaController) return
+                // Pausing saves the resume point. While hidden, the last update can be seconds old.
+                if (!playing && mediaController.playbackState.let {
+                        it == Player.STATE_READY || it == Player.STATE_BUFFERING
+                    }
+                ) publishPositionAndDuration(mediaController)
                 onPlayingChanged(playing)
                 if (playing) startProgressUpdates()
             }

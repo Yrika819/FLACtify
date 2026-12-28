@@ -195,6 +195,36 @@ class PlaybackControllerTest {
         assertEquals(5, updates)
     }
 
+    @Test
+    fun `pausing while hidden reports the position before it is saved`() {
+        val session = FakeMediaSession(listOf(mediaItemFor(track("A", "content://a")))).apply {
+            playing = false
+            positionMs = 12_345L
+        }
+        val events = mutableListOf<String>()
+        val controller = PlaybackController(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            onPlayingChanged = { events += "playing=$it" },
+            onMetadataChanged = { _, _ -> },
+            onTracksChanged = { _, _ -> },
+            onShuffleChanged = {},
+            onRepeatChanged = {},
+            onProgress = { position, _ -> events += "position=$position" }
+        )
+        setPlayer(controller, session.controller)
+        val listener = controller.createControllerListener(session.controller)
+
+        every { session.controller.playbackState } returns Player.STATE_READY
+        listener.onIsPlayingChanged(false)
+        assertEquals(listOf("position=12345", "playing=false"), events)
+
+        // A stopped or emptied player no longer owns a position.
+        events.clear()
+        every { session.controller.playbackState } returns Player.STATE_IDLE
+        listener.onIsPlayingChanged(false)
+        assertEquals(listOf("playing=false"), events)
+    }
+
     private fun observingController(
         scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
         onProgress: () -> Unit = {},
