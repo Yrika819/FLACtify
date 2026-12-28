@@ -530,9 +530,17 @@ fun LibraryScreen(
                                     onTrackLongClick = { editingTrack = it },
                                     onFavoriteClick = { viewModel.toggleFavorite(it.uri.toString()) },
                                     onPlayAction = { ctx, list, idx -> viewModel.playAllTrack(ctx, list, idx) },
-                                    onAddToPlaylist = {},
+                                    onAddToPlaylist = { showPlaylistPicker = it },
                                     onEnqueueEnd = { viewModel.enqueueAtEnd(it) },
-                                    onEnqueueNext = { viewModel.enqueueNext(it) }
+                                    onEnqueueNext = { viewModel.enqueueNext(it) },
+                                    onRemoveFromPlaylist = { index: Int ->
+                                        val uri = tracks[index].uri
+                                        viewModel.removeTrackFromPlaylist(
+                                            content.playlistId,
+                                            uri.toString(),
+                                            occurrence = tracks.take(index).count { it.uri == uri }
+                                        )
+                                    }.takeIf { playlists.any { it.id == content.playlistId && it.smartQuery == null } }
                                 )
                             }
                         }
@@ -823,6 +831,21 @@ private fun PlaylistsTab(
     onExportM3u: (Playlist) -> Unit,
     transferMessage: String?
 ) {
+    var deleting by remember { mutableStateOf<Playlist?>(null) }
+    deleting?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("プレイリストを削除", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = { Text("「${playlist.name}」を削除しますか？曲のファイルは削除されません。", color = Color.White) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.deletePlaylist(playlist.id); deleting = null }) {
+                    Text("削除", color = Color(0xFFFF5252))
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル", color = Color.White) } },
+            containerColor = Color(0xFF1E1E1E), shape = RoundedCornerShape(16.dp)
+        )
+    }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -867,7 +890,7 @@ private fun PlaylistsTab(
                     IconButton(onClick = { onExportM3u(playlist) }) {
                         Icon(Icons.Default.FileUpload, contentDescription = "M3Uを書き出す", tint = Color(0xAAFFFFFF), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = { viewModel.deletePlaylist(playlist.id) }) {
+                    IconButton(onClick = { deleting = playlist }) {
                         Icon(Icons.Default.Delete, contentDescription = "削除", tint = Color(0x66FFFFFF), modifier = Modifier.size(20.dp))
                     }
                 }
@@ -878,7 +901,9 @@ private fun PlaylistsTab(
 
 @Composable
 private fun PlaylistPickerDialog(viewModel: PlayerViewModel, track: TrackData, onDismiss: () -> Unit) {
-    val playlists by viewModel.playlists.collectAsState()
+    val allPlaylists by viewModel.playlists.collectAsState()
+    // A smart playlist picks its tracks by its conditions, so adding one would do nothing.
+    val playlists = allPlaylists.filter { it.smartQuery == null }
     var showNewPlaylist by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -965,7 +990,9 @@ private fun SongLazyColumn(
     songs: List<TrackData>, viewModel: PlayerViewModel,
     onTrackLongClick: (TrackData) -> Unit, onFavoriteClick: (TrackData) -> Unit,
     onPlayAction: (Context, List<TrackData>, Int) -> Unit, onAddToPlaylist: (TrackData) -> Unit,
-    onEnqueueEnd: (TrackData) -> Unit, onEnqueueNext: (TrackData) -> Unit
+    onEnqueueEnd: (TrackData) -> Unit, onEnqueueNext: (TrackData) -> Unit,
+    /** Takes the row's index; null where the list is not a playlist that the user filled. */
+    onRemoveFromPlaylist: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val favorites by viewModel.favorites.collectAsState()
@@ -1039,6 +1066,15 @@ private fun SongLazyColumn(
                                 showQueueMenu = false
                             }
                         )
+                        if (onRemoveFromPlaylist != null) {
+                            DropdownMenuItem(
+                                text = { Text("このプレイリストから外す") },
+                                onClick = {
+                                    showQueueMenu = false
+                                    onRemoveFromPlaylist(idx)
+                                }
+                            )
+                        }
                     }
                 }
             }
