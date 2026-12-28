@@ -241,6 +241,33 @@ class PlayerViewModelLibraryRefreshTest {
     }
 
     @Test
+    fun `an import resumed after a tag edit leaves the music that is playing alone`() = runBlocking {
+        startUp()
+        val shown = CompletableDeferred<Unit>()
+        duringScan = { publish ->
+            publish(LibraryScanProgress(9, 2, "y", emptyList(), checkpoint = tracks("x", "y")))
+            shown.complete(Unit)
+            CompletableDeferred<Unit>().await()
+        }
+        viewModel.loadDirectory(context, other)
+        shown.await()
+        awaitLibraryState(message = "the new queue") { session.queueIds.size == 2 && session.queueIds[0].endsWith("x") }
+        // The user goes on to play a queue of their own from the new folder.
+        viewModel.playAllTrack(context, tracks("y"), 0)
+        session.playing = true
+        val playing = session.queueIds
+
+        duringScan = {}
+        inFolder = tracks("x", "y", "z")
+        editTag("content://provider/x")
+
+        awaitLibraryState(message = "the rest of the folder") { viewModel.trackList.value.size == 3 }
+        awaitIdle()
+        assertEquals(playing, session.queueIds)
+        assertTrue(session.playing)
+    }
+
+    @Test
     fun `a tag edit alone starts no scan`() = runBlocking {
         startUp()
         editTag("content://provider/a")

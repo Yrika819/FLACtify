@@ -1110,7 +1110,15 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
-        restartScanJob = { loadDirectory(context.applicationContext, uri) }
+        restartScanJob = {
+            // Once songs of the new folder are shown the switch has happened. Switching again would
+            // replace a queue that the user may have started since.
+            if (sharedPreferences?.getString("last_uri", null) == uri.toString()) {
+                startLibraryRefresh(context.applicationContext, userInitiated = false)
+            } else {
+                loadDirectory(context.applicationContext, uri)
+            }
+        }
         scanJob = viewModelScope.launch {
             performDirectoryLoad(context.applicationContext, uri, generation)
         }
