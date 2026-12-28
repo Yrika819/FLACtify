@@ -585,6 +585,7 @@ class PlaybackController(
         }
     )
 
+    /** Updates every queue entry of [uri]: the same track can be queued more than once. */
     fun replaceMediaItem(uri: Uri, title: String, artist: String, album: String) {
         player?.let { mediaController ->
             for (index in 0 until mediaController.mediaItemCount) {
@@ -605,7 +606,6 @@ class PlaybackController(
                             )
                             .build()
                     )
-                    return
                 }
             }
         }

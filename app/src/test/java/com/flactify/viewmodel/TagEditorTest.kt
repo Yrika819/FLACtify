@@ -14,6 +14,9 @@ import java.io.OutputStream
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.tag.FieldKey
+import org.jaudiotagger.tag.Tag
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -337,6 +340,102 @@ class TagEditorTest {
         assertTrue(editor.supportsFormat("wav"))
         assertFalse(editor.supportsFormat("aac"))
         assertFalse(editor.supportsFormat("unknown"))
+    }
+
+    @Test
+    fun `track and disc totals are split for containers with numeric fields`() = runTest {
+        for (file in listOf("synthetic.mp3", "aac.m4a", "synthetic.wav")) {
+            val tag = editAndRead(file, trackNumber = "3/12", discNumber = "1/2")
+            assertEquals(file, "3", tag.getFirst(FieldKey.TRACK))
+            assertEquals(file, "12", tag.getFirst(FieldKey.TRACK_TOTAL))
+            assertEquals(file, "1", tag.getFirst(FieldKey.DISC_NO))
+            assertEquals(file, "2", tag.getFirst(FieldKey.DISC_TOTAL))
+        }
+        val flac = editAndRead("flac_44100_16_stereo.flac", trackNumber = "3/12", discNumber = "1/2")
+        assertEquals("3/12", flac.getFirst(FieldKey.TRACK))
+        assertEquals("1/2", flac.getFirst(FieldKey.DISC_NO))
+    }
+
+    @Test
+    fun `a leading zero in the track number does not make an M4A edit fail`() = runTest {
+        assertEquals("3", editAndRead("aac.m4a", trackNumber = "03").getFirst(FieldKey.TRACK))
+    }
+
+    @Test
+    fun `a track number that the container cannot store still leaves the file alone`() = runTest {
+        for (file in listOf("synthetic.mp3", "aac.m4a", "synthetic.wav")) {
+            val original = File("src/test/resources/audio/$file").readBytes()
+            val (result, saved) = edit(original, file, trackNumber = "A1")
+            assertFalse(file, result.isSuccess)
+            assertTrue(file, original.contentEquals(saved))
+        }
+    }
+
+    @Test
+    fun `changing the title keeps the stored track total`() = runTest {
+        val (_, withTotal) = edit(
+            File("src/test/resources/audio/synthetic.mp3").readBytes(), "synthetic.mp3", trackNumber = "3/12"
+        )
+        val (result, saved) = edit(withTotal, "synthetic.mp3", trackNumber = "3")
+        assertTrue(result.isSuccess)
+        assertEquals("12", readTag(saved, "mp3").getFirst(FieldKey.TRACK_TOTAL))
+    }
+
+    @Test
+    fun `a WAV file with only an INFO chunk can be edited and keeps its audio`() = runTest {
+        val original = File("src/test/resources/audio/synthetic.wav").readBytes()
+        assertTrue("the fixture must have an INFO chunk", String(original, Charsets.ISO_8859_1).contains("INFO"))
+
+        val (result, saved) = edit(original, "synthetic.wav", trackNumber = "3")
+
+        assertTrue("${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals("曲名", readTag(saved, "wav").getFirst(FieldKey.TITLE))
+        assertTrue(wavData(original).contentEquals(wavData(saved)))
+    }
+
+    private fun wavData(file: ByteArray): ByteArray {
+        val buffer = java.nio.ByteBuffer.wrap(file).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        while (offset + 8 <= file.size) {
+            val size = buffer.getInt(offset + 4)
+            if (String(file, offset, 4, Charsets.US_ASCII) == "data") {
+                return file.copyOfRange(offset + 8, offset + 8 + size)
+            }
+            offset += 8 + size + (size and 1)
+        }
+        error("no data chunk")
+    }
+
+    private suspend fun editAndRead(file: String, trackNumber: String, discNumber: String? = null): Tag {
+        val (result, saved) = edit(
+            File("src/test/resources/audio/$file").readBytes(), file, trackNumber, discNumber
+        )
+        assertTrue("$file: ${result.exceptionOrNull()?.cause}", result.isSuccess)
+        return readTag(saved, file.substringAfterLast('.'))
+    }
+
+    private suspend fun edit(
+        original: ByteArray,
+        file: String,
+        trackNumber: String,
+        discNumber: String? = null
+    ): Pair<Result<TagEditResult>, ByteArray> {
+        var destination = original
+        val (context, resolver, uri) = fakeSafContext { destination }
+        every { resolver.query(any(), any(), any(), any(), any()) } returns null
+        every { resolver.openOutputStream(uri, "rwt") } answers { persistingOutput { destination = it } }
+        val result = TagEditor(recoveryMetadataWriter = { _, _, _, _, _ -> }).updateTrackTags(
+            context = context,
+            trackUri = uri,
+            request = opusEditRequest().copy(title = "曲名", trackNumber = trackNumber, discNumber = discNumber),
+            fileExtension = file.substringAfterLast('.')
+        )
+        return result to destination
+    }
+
+    private fun readTag(bytes: ByteArray, extension: String): Tag {
+        val file = File(tempCacheDir, "read-back.$extension").apply { writeBytes(bytes) }
+        return AudioFileIO.read(file).tag
     }
 
     private fun opusEditRequest() = TagEditRequest(
