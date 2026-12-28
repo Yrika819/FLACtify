@@ -62,9 +62,11 @@ class LibraryManager private constructor(
             playlistsCanBeRewritten = true
             return emptyList()
         }
-        val parsed = parsePlaylists(json)
-        playlistsCanBeRewritten = canSafelyRewritePlaylists(json, parsed)
-        return parsed
+        val parsed = parsedPlaylists?.takeIf { it.json === json } ?: parsePlaylists(json).let {
+            Parsed(json, PlaylistsReadResult(it, canSafelyRewritePlaylists(json, it)))
+        }.also { parsedPlaylists = it }
+        playlistsCanBeRewritten = parsed.value.canRewrite
+        return parsed.value.playlists
     }
 
     private fun savePlaylists(playlists: List<Playlist>) {
@@ -141,7 +143,9 @@ class LibraryManager private constructor(
 
     private fun readStats(): LibraryStatsCodec.ReadResult {
         val json = favPrefs.getString(statsKey, null) ?: return LibraryStatsCodec.ReadResult(emptyMap(), true)
-        return LibraryStatsCodec.decode(json)
+        val parsed = parsedStats?.takeIf { it.json === json }
+            ?: Parsed(json, LibraryStatsCodec.decode(json)).also { parsedStats = it }
+        return parsed.value
     }
 
     fun getStatsFor(uri: String): PlayStats {
@@ -219,7 +223,9 @@ class LibraryManager private constructor(
 
     private fun saveAllStats(stats: Map<String, PlayStats>) {
         if (!readStats().canRewrite) return
-        favPrefs.edit().putString(statsKey, LibraryStatsCodec.encode(stats)).apply()
+        val json = LibraryStatsCodec.encode(stats)
+        parsedStats = Parsed(json, LibraryStatsCodec.ReadResult(stats, canRewrite = true))
+        favPrefs.edit().putString(statsKey, json).apply()
     }
 
     fun recordPlay(uri: String) {
@@ -374,5 +380,18 @@ class LibraryManager private constructor(
         }.getOrDefault(false)
 
         private val STATS_LOCK = Any()
+
+        /**
+         * The last parsed documents. SharedPreferences returns the same String object until the
+         * value is replaced, so an identity check is enough to know that the text is unchanged,
+         * whichever [LibraryManager] instance wrote it.
+         */
+        private class Parsed<T>(val json: String, val value: T)
+        private class PlaylistsReadResult(val playlists: List<Playlist>, val canRewrite: Boolean)
+
+        @Volatile
+        private var parsedStats: Parsed<LibraryStatsCodec.ReadResult>? = null
+        @Volatile
+        private var parsedPlaylists: Parsed<PlaylistsReadResult>? = null
     }
 }

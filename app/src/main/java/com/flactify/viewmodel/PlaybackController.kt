@@ -540,6 +540,11 @@ class PlaybackController(
     fun seekToPrevious() { player?.seekToPrevious() }
     fun hasNextMediaItem(): Boolean = player?.hasNextMediaItem() == true
     fun hasPreviousMediaItem(): Boolean = player?.hasPreviousMediaItem() == true
+
+    /** False when [seekToPrevious] would only return to the start of the current track. */
+    fun seekToPreviousChangesTrack(): Boolean = player?.let {
+        it.hasPreviousMediaItem() && it.currentPosition <= it.maxSeekToPreviousPosition
+    } == true
     fun setShuffle(enabled: Boolean) {
         // The service starts the round from onShuffleModeEnabledChanged, which also covers
         // notification/Bluetooth/other-controller changes. Sending a command here as well made

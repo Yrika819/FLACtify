@@ -593,6 +593,22 @@ class PlaybackControllerTest {
         assertEquals("Same artist", transition?.first?.artist?.toString())
     }
 
+    @Test
+    fun `previous only changes the track near its start and with a track before it`() {
+        val player = mockk<MediaController>(relaxed = true)
+        val controller = newController(player)
+        every { player.maxSeekToPreviousPosition } returns 3_000L
+        fun changes(hasPrevious: Boolean, position: Long): Boolean {
+            every { player.hasPreviousMediaItem() } returns hasPrevious
+            every { player.currentPosition } returns position
+            return controller.seekToPreviousChangesTrack()
+        }
+
+        assertTrue(changes(hasPrevious = true, position = 3_000L))
+        assertTrue(!changes(hasPrevious = true, position = 3_001L))
+        assertTrue(!changes(hasPrevious = false, position = 0L))
+    }
+
     private fun newController(player: MediaController): PlaybackController {
         val controller = PlaybackController(
             scope = CoroutineScope(Dispatchers.Unconfined),
