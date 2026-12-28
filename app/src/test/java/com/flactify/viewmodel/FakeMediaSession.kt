@@ -22,6 +22,9 @@ internal class FakeMediaSession(initialItems: List<MediaItem> = emptyList()) {
 
     val controller: MediaController = mockk(relaxed = true)
 
+    /** How often the current item was taken out of the queue, which is audible while playing. */
+    var interruptions = 0
+
     val queueIds: List<String> get() = items.map(MediaItem::mediaId)
     val currentId: String? get() = items.getOrNull(currentIndex)?.mediaId
 
@@ -40,12 +43,25 @@ internal class FakeMediaSession(initialItems: List<MediaItem> = emptyList()) {
         every { controller.play() } answers { playing = items.isNotEmpty() }
         every { controller.pause() } answers { playing = false }
         every { controller.clearMediaItems() } answers {
+            if (playing) interruptions++
             items.clear()
             currentIndex = 0
             positionMs = 0L
             playing = false
         }
         every { controller.addMediaItems(any<List<MediaItem>>()) } answers { items.addAll(firstArg()) }
+        every { controller.addMediaItems(any(), any()) } answers {
+            val added = secondArg<List<MediaItem>>()
+            items.addAll(firstArg(), added)
+            if (firstArg<Int>() <= currentIndex && items.size > added.size) currentIndex += added.size
+        }
+        every { controller.removeMediaItems(any(), any()) } answers {
+            val from = firstArg<Int>()
+            val to = secondArg<Int>()
+            check(currentIndex !in from until to) { "the current item must stay in the queue" }
+            repeat(to - from) { items.removeAt(from) }
+            if (to <= currentIndex) currentIndex -= to - from
+        }
         every { controller.addMediaItem(any<Int>(), any()) } answers { items.add(firstArg(), secondArg()) }
         every { controller.removeMediaItem(any()) } answers { items.removeAt(firstArg()) }
         every { controller.setMediaItems(any<List<MediaItem>>(), any(), any()) } answers {

@@ -1295,6 +1295,15 @@ class PlayerViewModel : ViewModel() {
             val canRead = hasPersistedReadPermission(appContext, uri)
             if (libraryGeneration.get() != generation) return
 
+            // The queue below needs each file's format, which the scan has not detected yet. Without
+            // it every file would be queued as FLAC, and the validated queue would look different
+            // and replace the provisional one, interrupting playback.
+            metadataExtractor?.fileExtensionCache?.let { extensions ->
+                cachedTracks.forEach { track ->
+                    track.formatExtension?.let { extensions.putIfAbsent(track.uri, it) }
+                }
+            }
+
             if (cachedTracks.isNotEmpty() && canRead && libraryGeneration.get() == generation) {
                 // Provisional restore from cache: show the last library now and keep validating.
                 restoredProvisional = true
