@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -649,40 +648,19 @@ fun LibraryScreen(
 
 @Composable
 private fun RecommendationAlbumArt(url: String?, modifier: Modifier) {
-    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(url) {
-        if (url == null) return@LaunchedEffect
-        Log.d("FLACtify", "Downloading album art: $url")
-        withContext(Dispatchers.IO) {
-            var connection: java.net.HttpURLConnection? = null
-            try {
-                connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
-                connection.connect()
-                val code = connection.responseCode
-                Log.d("FLACtify", "Album art HTTP $code for $url")
-                if (code == 200) {
-                    val inputStream = connection.inputStream
-                    val decoded = BitmapFactory.decodeStream(inputStream)
-                    inputStream.close()
-                    Log.d("FLACtify", "Album art decoded: ${decoded != null}, ${decoded?.width}x${decoded?.height}")
-                    bitmap = decoded
-                }
-            } catch (e: Exception) {
-                Log.e("FLACtify", "Album art download failed: ${e::class.simpleName}: ${e.message}")
-            } finally {
-                connection?.disconnect()
-            }
-        }
-    }
+    // Coil keeps the pictures it has loaded, so scrolling does not download them again.
+    var loaded by remember(url) { mutableStateOf(false) }
 
     Box(contentAlignment = Alignment.Center, modifier = modifier) {
-        if (bitmap != null) {
-            Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+        if (!loaded) Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+        if (!url.isNullOrBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true }
+            )
         }
     }
 }
@@ -717,7 +695,7 @@ private fun RecommendationsTab(
         return
     }
 
-    if (error == "NETWORK_ERROR") {
+    if (error == "NETWORK_ERROR" && recommendations.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0x66FFFFFF), modifier = Modifier.size(36.dp))
@@ -773,6 +751,10 @@ private fun RecommendationsTab(
                     Text("更新", color = Color(0xFF1DB954), fontSize = 12.sp)
                 }
             }
+        }
+
+        if (error != null) {
+            item { Text("更新できませんでした。前回のおすすめを表示しています。", color = Color(0xFFFFC107), fontSize = 12.sp) }
         }
 
         grouped.forEach { (sourceArtist, tracks) ->
