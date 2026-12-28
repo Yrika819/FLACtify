@@ -356,6 +356,10 @@ class PlayerViewModel : ViewModel() {
 
     private var metadataJob: Job? = null
     private var scanJob: Job? = null
+    /** Starts what [scanJob] is doing from the beginning. */
+    private var restartScanJob: () -> Unit = {}
+    /** The scan that a tag edit had to stop, to be started again once the edit is finished. */
+    private var scanStoppedByEdit: (() -> Unit)? = null
     private var preloadJob: Job? = null
 
     private val _isSavingMetadata = MutableStateFlow(false)
@@ -1106,6 +1110,7 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        restartScanJob = { loadDirectory(context.applicationContext, uri) }
         scanJob = viewModelScope.launch {
             performDirectoryLoad(context.applicationContext, uri, generation)
         }
@@ -1118,6 +1123,7 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        restartScanJob = { fullRescanCurrentLibrary(context.applicationContext) }
         scanJob = viewModelScope.launch {
             if (!beginScanForGeneration(generation)) return@launch
             try {
@@ -1394,6 +1400,10 @@ class PlayerViewModel : ViewModel() {
         if (!userInitiated && lastCheck != null &&
             elapsedRealtimeMs() - lastCheck < AUTO_REFRESH_INTERVAL_MS
         ) return
+        startLibraryRefresh(context, userInitiated)
+    }
+
+    private fun startLibraryRefresh(context: Context, userInitiated: Boolean) {
         val uri = sharedPreferences?.getString("last_uri", null)?.let(Uri::parse) ?: return
         val appContext = context.applicationContext
         val generation = nextLibraryGeneration()
@@ -1999,6 +2009,10 @@ class PlayerViewModel : ViewModel() {
             _isSavingMetadata.value = false
             isSavingMetadataGuard.set(false)
         }
+        val restart = scanStoppedByEdit ?: return
+        scanStoppedByEdit = null
+        // A folder that was chosen during the edit is already being read.
+        if (scanJob?.isActive != true && validateJob?.isActive != true) restart()
     }
 
     private suspend fun refreshTrackAfterEdit(
@@ -2029,6 +2043,11 @@ class PlayerViewModel : ViewModel() {
                 }
             }
             if (generation != null) {
+                scanStoppedByEdit = when {
+                    scanJob?.isActive == true -> restartScanJob
+                    validateJob?.isActive == true -> ({ startLibraryRefresh(context, userInitiated = false) })
+                    else -> null
+                }
                 scanJob?.cancel()
                 validateJob?.cancel()
             }
