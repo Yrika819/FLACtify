@@ -185,7 +185,7 @@ class TrackMetadataExtractor(private val context: Context) {
                 }
             }
 
-            val parsedLyrics = extractLyrics(uri, ext, retriever)
+            val parsedLyrics = extractLyrics(uri, ext)
 
             val formatName = when (ext) {
                 "flac" -> "FLAC"
@@ -228,18 +228,15 @@ class TrackMetadataExtractor(private val context: Context) {
 
     private suspend fun extractLyrics(
         uri: Uri,
-        ext: String,
-        retriever: MediaMetadataRetriever
+        ext: String
     ): List<Pair<Long, String>> {
         var parsedLyrics = emptyList<Pair<Long, String>>()
-        var lyricsLoaded = false
 
         if (ext == "flac") {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 val rawLyrics = extractLyricsFromFlac(inputStream)
                 if (!rawLyrics.isNullOrEmpty()) {
                     parsedLyrics = parseLyrics(rawLyrics)
-                    lyricsLoaded = true
                 }
             }
         }
@@ -250,29 +247,13 @@ class TrackMetadataExtractor(private val context: Context) {
                 val rawLyrics = tags["LYRICS"] ?: tags["UNSYNCEDLYRICS"] ?: tags["UNSYNCHRONISEDLYRICS"]
                 if (!rawLyrics.isNullOrBlank()) {
                     parsedLyrics = parseLyrics(rawLyrics)
-                    lyricsLoaded = parsedLyrics.isNotEmpty()
                 }
             }
         }
 
-        if (!lyricsLoaded) {
-            val lyricsRetriever = MediaMetadataRetriever()
-            try {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
-                    lyricsRetriever.setDataSource(fd.fileDescriptor)
-                    val rawLyrics = try {
-                        lyricsRetriever.extractMetadata(1000)
-                            ?: lyricsRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE + 14)
-                    } catch (ex: Exception) {
-                        null
-                    }
-                    parsedLyrics = parseLyrics(rawLyrics)
-                }
-            } finally {
-                try {
-                    lyricsRetriever.release()
-                } catch (_: Exception) {
-                }
+        if (EmbeddedLyrics.supports(ext)) {
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                parsedLyrics = parseLyrics(EmbeddedLyrics.read(inputStream, ext))
             }
         }
 
