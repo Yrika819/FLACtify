@@ -2373,6 +2373,11 @@ class PlayerViewModel : ViewModel() {
         else -> "audio/mpeg"
     }
 
+    /** Whether any screen of the app can be seen. See [PlaybackController.setUiVisible]. */
+    fun setUiVisible(visible: Boolean) {
+        playbackController?.setUiVisible(visible)
+    }
+
     override fun onCleared() {
         super.onCleared()
         cleanup()
