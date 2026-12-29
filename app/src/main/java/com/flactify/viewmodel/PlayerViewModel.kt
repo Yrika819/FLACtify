@@ -779,6 +779,17 @@ class PlayerViewModel : ViewModel() {
         )
     }
 
+    /**
+     * What the playback service measured, without anything about a particular file. The output path
+     * outlives a track change, and the bus only reports changes, so these values must be kept.
+     */
+    private fun measuredDiagnostics() = PlaybackDiagnostics(
+        renderer = PlaybackDiagnosticsBus.renderer.value,
+        actualOutput = PlaybackDiagnosticsBus.actualOutput.value,
+        spatial = PlaybackDiagnosticsBus.spatial.value,
+        media3AudioSink = PlaybackDiagnosticsBus.media3AudioSink.value
+    )
+
     /** Clears all previous-item payloads before publishing a different identity. */
     private fun clearTrackBoundDetails() {
         detailsGeneration++
@@ -791,7 +802,7 @@ class PlayerViewModel : ViewModel() {
         _lyrics.value = emptyList()
         _audioInfo.value = ""
         _bluetoothCodecInfo.value = ""
-        _diagnostics.value = PlaybackDiagnostics()
+        _diagnostics.value = measuredDiagnostics()
         _replayGainCorrection.value = ReplayGainCorrection.UNKNOWN
         detailsUri = null
         detailsSettled = false
@@ -809,7 +820,7 @@ class PlayerViewModel : ViewModel() {
             _lyrics.value = emptyList()
             _audioInfo.value = ""
             _bluetoothCodecInfo.value = ""
-            _diagnostics.value = PlaybackDiagnostics()
+            _diagnostics.value = measuredDiagnostics()
             _replayGainCorrection.value = ReplayGainCorrection.UNKNOWN
             detailsUri = null
             detailsSettled = false
@@ -833,7 +844,7 @@ class PlayerViewModel : ViewModel() {
         _lyrics.value = emptyList()
         _audioInfo.value = ""
         _bluetoothCodecInfo.value = ""
-        _diagnostics.value = PlaybackDiagnostics()
+        _diagnostics.value = measuredDiagnostics()
         _replayGainCorrection.value = ReplayGainCorrection.UNKNOWN
 
         val artworkIdentity = _nowPlayingUiState.value.current?.identity
