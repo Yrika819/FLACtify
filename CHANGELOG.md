@@ -89,8 +89,10 @@ Verification and limits:
 - The Owner reported that all six requested Pixel 7a checks passed on a debug build of PR #39,
   #40, #41, and #43: startup queue, shuffle retention, yielding to another app, output removal,
   switching spatial audio during playback, and ReplayGain track changes.
-- UNVERIFIED on a device: the library refresh change (#45) and PR #47–#60, #62, and #63. For the
-  sleep timer (#63), there is no record yet that playback actually stops on a device.
+- The Owner reported on 2026-12-29 that the sleep timer (#63) stopped playback on time. The
+  tested build, and whether Android had discarded the screen, were not recorded, so the case that
+  #63 fixes remains UNVERIFIED on a device.
+- UNVERIFIED on a device: the library refresh change (#45) and PR #47–#60 and #62.
 - Existing JVM tests failed intermittently in 2 of 14 full runs of the earlier combined code. PR
   #46 fixed two causes, both in the tests: work left over from a previous test, and checks made
   before a scan had finished. The full suite then passed five times in a row in that PR.
