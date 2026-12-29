@@ -15,9 +15,9 @@ class LrcParserTest {
     }
 
     @Test
-    fun `multiple timestamps create stable line entries and offset is applied`() {
+    fun `multiple timestamps create stable line entries and a positive offset shows them sooner`() {
         assertEquals(
-            listOf(1_500L to "same", 2_500L to "same", 3_000L to "later"),
+            listOf(500L to "same", 1_500L to "same", 2_000L to "later"),
             LrcParser.parse("[offset:+500]\n[00:01.00][00:02.00]same\n[00:02.50]later")
         )
     }
@@ -48,8 +48,41 @@ class LrcParserTest {
     fun `standalone enhanced lrc uses first word timestamp and offset once`() {
         val lines = LrcParser.parseDetailed("[offset:-100]\n<00:01.00>hello <00:01.50>there")
 
-        assertEquals(900L, lines.single().timestampMs)
-        assertEquals(listOf(LrcWord(900L, "hello"), LrcWord(1_400L, "there")), lines.single().words)
+        assertEquals(1_100L, lines.single().timestampMs)
+        assertEquals(listOf(LrcWord(1_100L, "hello"), LrcWord(1_600L, "there")), lines.single().words)
+    }
+
+    @Test
+    fun `a negative offset shows lines later`() {
+        assertEquals(
+            listOf(1_500L to "line"),
+            LrcParser.parse("[offset:-500]\n[00:01.00]line")
+        )
+    }
+
+    @Test
+    fun `lines moved before the start stay timed and keep their order`() {
+        val lines = LrcParser.parseDetailed(
+            "[offset:+1000]\n[00:00.80]<00:00.80>second\n[00:00.20]first\n[00:03.00]third"
+        )
+
+        assertEquals(
+            listOf(0L to "first", 0L to "second", 2_000L to "third"),
+            lines.map { it.timestampMs to it.text }
+        )
+        assertEquals(listOf(LrcWord(0L, "second")), lines[1].words)
+    }
+
+    @Test
+    fun `extreme offsets do not overflow`() {
+        assertEquals(
+            listOf(0L to "line"),
+            LrcParser.parse("[offset:${Long.MAX_VALUE}]\n[00:01.00]line")
+        )
+        assertEquals(
+            listOf(Long.MAX_VALUE to "line"),
+            LrcParser.parse("[offset:${Long.MIN_VALUE}]\n[00:01.00]line")
+        )
     }
 
     @Test

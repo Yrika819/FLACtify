@@ -52,9 +52,7 @@ class PlayerViewModelDirectorySwitchTest {
         harness.scanner.coEveryScan(harness.b, success("B"))
         harness.viewModel.loadDirectory(harness.context, harness.b)
         awaitLibraryState(message = "folder B to be published and persisted") {
-            harness.viewModel.trackList.value == listOf("B") &&
-                harness.lastUri == harness.b.toString() &&
-                harness.viewModel.isReady.value
+            harness.scanFinished()
         }
         advanceUntilIdle()
 
@@ -131,10 +129,12 @@ class PlayerViewModelDirectorySwitchTest {
 
         harness.viewModel.loadDirectory(harness.context, harness.b)
         awaitLibraryState(message = "the partially read folder B to be published") {
-            harness.viewModel.trackList.value == listOf("B") && harness.lastUri == harness.b.toString()
+            harness.scanFinished()
         }
         advanceUntilIdle()
 
+        assertEquals(listOf("B"), harness.viewModel.trackList.value)
+        assertEquals(harness.b.toString(), harness.lastUri)
         assertEquals(listOf("broken.flac"), harness.viewModel.scanFailures.value)
         assertEquals(StartupState.Ready, harness.viewModel.startupState.value)
     }
@@ -153,13 +153,14 @@ class PlayerViewModelDirectorySwitchTest {
 
             harness.viewModel.fullRescanCurrentLibrary(harness.context)
             awaitLibraryState(message = "the partially read rescan to be published") {
-                harness.viewModel.trackList.value == listOf("A2")
+                harness.scanFinished()
             }
             advanceUntilIdle()
         } finally {
             unmockkStatic(Uri::class)
         }
 
+        assertEquals(listOf("A2"), harness.viewModel.trackList.value)
         assertEquals(listOf("A"), previous.captured.map { it.title })
         assertEquals(listOf("broken.flac"), harness.viewModel.scanFailures.value)
     }
@@ -224,13 +225,17 @@ class PlayerViewModelDirectorySwitchTest {
             state.value = value
         }
 
+        /**
+         * A commit publishes one value after another on another thread. Seeing the first of them
+         * does not mean that the rest is there, so tests wait for the whole scan.
+         */
+        fun scanFinished(): Boolean = (getField(viewModel, "scanJob") as Job).isCompleted
+
         suspend fun activateA(scope: TestScope) {
             scanner.coEveryScan(a, success("A"))
             viewModel.loadDirectory(context, a)
             awaitLibraryState(message = "folder A to be published and persisted") {
-                viewModel.trackList.value == listOf("A") &&
-                    lastUri == a.toString() &&
-                    viewModel.isReady.value
+                scanFinished()
             }
             scope.advanceUntilIdle()
             assertEquals(listOf("A"), viewModel.trackList.value)

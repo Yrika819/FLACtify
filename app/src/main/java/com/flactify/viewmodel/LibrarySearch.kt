@@ -31,3 +31,24 @@ object LibrarySearch {
             normalize(track.album).contains(normalizedQuery)
     }
 }
+
+/**
+ * Remembers the normalized fields of the tracks it has seen, so that typing the next letter does
+ * not normalize the whole library again. Used from one thread, for as long as the tracks are shown.
+ */
+class LibrarySearchIndex {
+    private val fields = java.util.IdentityHashMap<TrackData, Array<String>>()
+
+    /** Same result as [LibrarySearch.matchesNormalized]. */
+    fun matches(track: TrackData, normalizedQuery: String): Boolean {
+        if (normalizedQuery.isEmpty()) return true
+        val normalized = fields.getOrPut(track) {
+            arrayOf(
+                LibrarySearch.normalize(track.title),
+                LibrarySearch.normalize(track.artist),
+                LibrarySearch.normalize(track.album)
+            )
+        }
+        return normalized.any { it.contains(normalizedQuery) }
+    }
+}

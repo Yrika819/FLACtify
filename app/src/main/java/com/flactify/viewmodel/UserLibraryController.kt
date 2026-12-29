@@ -20,6 +20,9 @@ class UserLibraryController internal constructor(
     fun addTrackToPlaylist(playlistId: String, uri: String) =
         libraryManager.addTrackToPlaylist(playlistId, uri)
 
+    fun removeTrackFromPlaylist(playlistId: String, uri: String, occurrence: Int) =
+        libraryManager.removeTrackFromPlaylist(playlistId, uri, occurrence)
+
     fun getPlaylistTracks(playlistId: String, allTracks: List<TrackData>): List<TrackData> {
         val playlist = getPlaylists().find { it.id == playlistId } ?: return emptyList()
         playlist.smartQuery?.let {
@@ -33,8 +36,20 @@ class UserLibraryController internal constructor(
                 )
             )
         }
-        val uriMap = allTracks.associateBy { it.uri.toString() }
-        return playlist.trackUris.mapNotNull { uriMap[it] }
+        val byUri = indexOf(allTracks)
+        return playlist.trackUris.mapNotNull { byUri[it] }
+    }
+
+    /** The playlist tab asks for one playlist after another with the same library. */
+    private class UriIndex(val tracks: List<TrackData>) {
+        val byUri = tracks.associateBy { it.uri.toString() }
+    }
+
+    @Volatile private var uriIndex: UriIndex? = null
+
+    private fun indexOf(allTracks: List<TrackData>): Map<String, TrackData> {
+        val index = uriIndex?.takeIf { it.tracks === allTracks } ?: UriIndex(allTracks).also { uriIndex = it }
+        return index.byUri
     }
 
     fun getCacheDirSize(): Long = libraryManager.getCacheDirSize()

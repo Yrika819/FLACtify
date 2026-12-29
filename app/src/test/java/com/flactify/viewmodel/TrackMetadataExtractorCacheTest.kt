@@ -151,6 +151,31 @@ class TrackMetadataExtractorCacheTest {
         assertTrue(!extractor.albumArtCache.containsKey(edited))
     }
 
+    @Test
+    fun `evicted artwork is a cache miss so that the cover is read again`() {
+        val extractor = TrackMetadataExtractor(context)
+        val withArt = uri("with-art.flac")
+        val withoutArt = uri("without-art.flac")
+        listOf(withArt, withoutArt).forEach {
+            extractor.fileExtensionCache[it] = "flac"
+            extractor.lyricsCache[it] = emptyList()
+            extractor.audioSpecCache[it] = AudioSpec(sampleRateHz = 44_100)
+        }
+        @Suppress("UNCHECKED_CAST")
+        val themeColors = TrackMetadataExtractor::class.java.getDeclaredField("themeColorCache")
+            .apply { isAccessible = true }.get(extractor) as MutableMap<Uri, Int>
+        themeColors[withArt] = 0x112233
+        val art = bitmapBytes(4 * 1024 * 1024)
+        extractor.albumArtCache[withArt] = art
+        assertEquals(art, extractor.getCachedMetadata(withArt)?.albumArt)
+
+        // Four more 1000 px covers fill the 16 MiB budget, as any album of five songs does.
+        repeat(4) { extractor.albumArtCache[uri("later-$it.flac")] = bitmapBytes(4 * 1024 * 1024) }
+
+        assertNull(extractor.getCachedMetadata(withArt))
+        assertNotNull("a track without artwork stays cached", extractor.getCachedMetadata(withoutArt))
+    }
+
     private fun bitmapBytes(size: Int): Bitmap = mockk<Bitmap> {
         every { allocationByteCount } returns size
     }

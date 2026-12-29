@@ -4,14 +4,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
-import androidx.core.app.NotificationCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
@@ -23,9 +21,7 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
-import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
-import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -54,7 +50,6 @@ import com.flactify.audio.spatial.SpatialPipelineState
 import com.flactify.audio.spatial.SpatialPlaybackQueueState
 import com.flactify.audio.shouldPauseForBecomingNoisy
 import com.flactify.viewmodel.LibraryManager
-import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -262,7 +257,8 @@ open class PlaybackService : MediaSessionService() {
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        setMediaNotificationProvider(CustomMediaNotificationProvider(this))
+        // Loads the cover itself, once per track, scaled down and off the main thread.
+        setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build())
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(pendingIntent)
             .setCallback(spatialSessionCallback)
@@ -743,43 +739,6 @@ open class PlaybackService : MediaSessionService() {
                 )
             }
         )
-    }
-
-    private class CustomMediaNotificationProvider(private val context: Context) :
-        MediaNotification.Provider {
-        private val defaultProvider = DefaultMediaNotificationProvider.Builder(context).build()
-
-        override fun createNotification(
-            mediaSession: MediaSession,
-            customLayout: ImmutableList<CommandButton>,
-            actionFactory: MediaNotification.ActionFactory,
-            callback: MediaNotification.Provider.Callback
-        ): MediaNotification {
-            val mediaNotification = defaultProvider.createNotification(
-                mediaSession, customLayout, actionFactory, callback
-            )
-
-            val artworkData = mediaSession.player.mediaMetadata.artworkData
-            if (artworkData != null) {
-                val bitmap = BitmapFactory.decodeByteArray(artworkData, 0, artworkData.size)
-                if (bitmap != null) {
-                    val builder = NotificationCompat.Builder(context, mediaNotification.notification)
-                        .setLargeIcon(bitmap)
-                    return MediaNotification(mediaNotification.notificationId, builder.build())
-                }
-            }
-            return mediaNotification
-        }
-
-        override fun handleCustomCommand(
-            session: MediaSession,
-            action: String,
-            extras: Bundle
-        ): Boolean = defaultProvider.handleCustomCommand(session, action, extras)
-
-        override fun getNotificationChannelInfo():
-            MediaNotification.Provider.NotificationChannelInfo =
-            defaultProvider.notificationChannelInfo
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession

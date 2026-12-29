@@ -18,7 +18,13 @@ data class RecommendedTrack(
     val albumArtUrl: String? = null
 )
 
-class RecommendationManager(context: Context) {
+class RecommendationManager internal constructor(
+    context: Context,
+    private val apiKey: String?,
+    private val fetch: (URL) -> String
+) {
+    constructor(context: Context) : this(context, BuildConfig.LASTFM_API_KEY, ::fetchText)
+
     private val prefs: SharedPreferences = context.getSharedPreferences("flactify_recommendations", Context.MODE_PRIVATE)
     private val cacheKey = "last_recommendations"
     private val cacheDurationMs = 24L * 60 * 60 * 1000
@@ -27,11 +33,19 @@ class RecommendationManager(context: Context) {
         prefs.edit().remove(cacheKey).apply()
     }
 
+    /** When the stored recommendations were fetched, or 0 without any. */
+    fun lastFetchedAt(): Long = try {
+        prefs.getString(cacheKey, null)?.let { JSONObject(it).optLong("timestamp", 0L) } ?: 0L
+    } catch (_: Exception) {
+        0L
+    }
+
+    /** @param forceRefresh asks the server even with a recent result, which stays if that fails. */
     fun getRecommendations(
         artistMap: Map<String, List<TrackData>>,
-        allStats: Map<String, LibraryManager.PlayStats>
+        allStats: Map<String, LibraryManager.PlayStats>,
+        forceRefresh: Boolean = false
     ): Result<List<RecommendedTrack>> {
-        val apiKey = BuildConfig.LASTFM_API_KEY
         if (apiKey.isNullOrEmpty()) return Result.failure(Exception("API_KEY_NOT_SET"))
 
         val scoredStats = allStats.entries
@@ -57,7 +71,7 @@ class RecommendationManager(context: Context) {
 
         if (topArtists.isEmpty()) return Result.failure(Exception("NO_ARTISTS_FOUND"))
 
-        val cached = loadCached()
+        val cached = if (forceRefresh) null else loadCached()
         if (cached != null && cached.isNotEmpty()) return Result.success(cached)
 
         val results = mutableListOf<RecommendedTrack>()
@@ -65,21 +79,7 @@ class RecommendationManager(context: Context) {
             try {
                 val artistEncoded = java.net.URLEncoder.encode(artistName, "UTF-8")
                 val url = URL("https://ws.audioscrobbler.com/2.0/?method=artist.gettoptracks&artist=$artistEncoded&api_key=$apiKey&format=json&limit=5")
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 8000
-                val responseCode = conn.responseCode
-                val responseStream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
-                val reader = BufferedReader(InputStreamReader(responseStream))
-                val response = reader.readText()
-                reader.close()
-                conn.disconnect()
-
-                if (responseCode !in 200..299) {
-                    throw Exception("HTTP_ERROR_$responseCode")
-                }
-
-                val json = JSONObject(response)
+                val json = JSONObject(fetch(url))
                 val tracks = json.optJSONObject("toptracks")?.optJSONArray("track") ?: continue
                 for (i in 0 until tracks.length()) {
                     val track = tracks.getJSONObject(i)
@@ -151,4 +151,21 @@ class RecommendationManager(context: Context) {
             prefs.edit().putString(cacheKey, root.toString()).apply()
         } catch (e: Exception) {}
     }
+}
+
+private fun fetchText(url: URL): String {
+    val conn = url.openConnection() as HttpURLConnection
+    conn.connectTimeout = 8000
+    conn.readTimeout = 8000
+    val responseCode = conn.responseCode
+    val responseStream = if (responseCode in 200..299) conn.inputStream else conn.errorStream
+    val reader = BufferedReader(InputStreamReader(responseStream))
+    val response = reader.readText()
+    reader.close()
+    conn.disconnect()
+
+    if (responseCode !in 200..299) {
+        throw Exception("HTTP_ERROR_$responseCode")
+    }
+    return response
 }
