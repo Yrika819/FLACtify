@@ -108,6 +108,17 @@ class LibraryManager private constructor(
         }
     }
 
+    /** Removes one entry. An imported playlist may list a track twice; [occurrence] says which. */
+    fun removeTrackFromPlaylist(playlistId: String, uri: String, occurrence: Int = 0) {
+        val all = getPlaylists().toMutableList()
+        val idx = all.indexOfFirst { it.id == playlistId }
+        if (idx == -1) return
+        val uris = all[idx].trackUris
+        val entry = uris.indices.filter { uris[it] == uri }.getOrNull(occurrence) ?: return
+        all[idx] = all[idx].copy(trackUris = uris.filterIndexed { index, _ -> index != entry })
+        savePlaylists(all)
+    }
+
     fun mergeBackup(json: String): Boolean {
         val incoming = LibraryBackupCodec.decode(json) ?: return false
         synchronized(STATS_LOCK) {

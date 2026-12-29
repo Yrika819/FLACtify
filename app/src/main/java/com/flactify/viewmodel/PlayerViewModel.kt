@@ -2147,6 +2147,11 @@ class PlayerViewModel : ViewModel() {
         refreshPlaylists()
     }
 
+    fun removeTrackFromPlaylist(playlistId: String, uri: String, occurrence: Int) {
+        userLibraryController?.removeTrackFromPlaylist(playlistId, uri, occurrence)
+        refreshPlaylists()
+    }
+
     fun getPlaylistTracks(playlistId: String, allTracks: List<TrackData>): List<TrackData> {
         return userLibraryController?.getPlaylistTracks(playlistId, allTracks) ?: emptyList()
     }
