@@ -163,7 +163,8 @@ class PlayerViewModelLibraryCommitLockTest {
         val switched = mainExecutor.submit { harness.viewModel.loadDirectory(harness.context, harness.b) }
         switched.get(5, TimeUnit.SECONDS)
         releaseWrite.countDown()
-        harness.awaitUntil { harness.scanJob().isCompleted }
+        // The superseded scan leaves its cache write on its own thread, possibly after the switch.
+        harness.awaitUntil { harness.scanJob().isCompleted && !it.viewModel.isScanningArtists.value }
 
         assertTrue("failed selection did not finish", harness.viewModel.isReady.value)
         assertEquals(tracksA.map(TrackData::title), harness.viewModel.trackList.value)

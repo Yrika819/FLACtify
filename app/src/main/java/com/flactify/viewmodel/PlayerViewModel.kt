@@ -32,8 +32,10 @@ import com.flactify.audio.ReplayGainCorrection
 import com.flactify.audio.ReplayGainPreferences
 import com.flactify.audio.ReplayGainSelection
 import com.flactify.audio.ReplayGainTags
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.common.util.concurrent.MoreExecutors
@@ -153,6 +156,7 @@ class PlayerViewModel : ViewModel() {
     private var playbackController: PlaybackController? = null
     private var sharedPreferences: SharedPreferences? = null
     private var userLibraryController: UserLibraryController? = null
+    private val statisticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var recommendationController: RecommendationController? = null
     private var metadataExtractor: TrackMetadataExtractor? = null
     private var tagEditor: TagEditor? = null
@@ -356,6 +360,10 @@ class PlayerViewModel : ViewModel() {
 
     private var metadataJob: Job? = null
     private var scanJob: Job? = null
+    /** Starts what [scanJob] is doing from the beginning. */
+    private var restartScanJob: () -> Unit = {}
+    /** The scan that a tag edit had to stop, to be started again once the edit is finished. */
+    private var scanStoppedByEdit: (() -> Unit)? = null
     private var preloadJob: Job? = null
 
     private val _isSavingMetadata = MutableStateFlow(false)
@@ -775,6 +783,17 @@ class PlayerViewModel : ViewModel() {
         )
     }
 
+    /**
+     * What the playback service measured, without anything about a particular file. The output path
+     * outlives a track change, and the bus only reports changes, so these values must be kept.
+     */
+    private fun measuredDiagnostics() = PlaybackDiagnostics(
+        renderer = PlaybackDiagnosticsBus.renderer.value,
+        actualOutput = PlaybackDiagnosticsBus.actualOutput.value,
+        spatial = PlaybackDiagnosticsBus.spatial.value,
+        media3AudioSink = PlaybackDiagnosticsBus.media3AudioSink.value
+    )
+
     /** Clears all previous-item payloads before publishing a different identity. */
     private fun clearTrackBoundDetails() {
         detailsGeneration++
@@ -787,7 +806,7 @@ class PlayerViewModel : ViewModel() {
         _lyrics.value = emptyList()
         _audioInfo.value = ""
         _bluetoothCodecInfo.value = ""
-        _diagnostics.value = PlaybackDiagnostics()
+        _diagnostics.value = measuredDiagnostics()
         _replayGainCorrection.value = ReplayGainCorrection.UNKNOWN
         detailsUri = null
         detailsSettled = false
@@ -805,7 +824,7 @@ class PlayerViewModel : ViewModel() {
             _lyrics.value = emptyList()
             _audioInfo.value = ""
             _bluetoothCodecInfo.value = ""
-            _diagnostics.value = PlaybackDiagnostics()
+            _diagnostics.value = measuredDiagnostics()
             _replayGainCorrection.value = ReplayGainCorrection.UNKNOWN
             detailsUri = null
             detailsSettled = false
@@ -829,7 +848,7 @@ class PlayerViewModel : ViewModel() {
         _lyrics.value = emptyList()
         _audioInfo.value = ""
         _bluetoothCodecInfo.value = ""
-        _diagnostics.value = PlaybackDiagnostics()
+        _diagnostics.value = measuredDiagnostics()
         _replayGainCorrection.value = ReplayGainCorrection.UNKNOWN
 
         val artworkIdentity = _nowPlayingUiState.value.current?.identity
@@ -1106,8 +1125,19 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        // Kept until the next scan, so it must not hold the Activity that asked for this one.
+        val appContext = context.applicationContext
+        restartScanJob = {
+            // Once songs of the new folder are shown the switch has happened. Switching again would
+            // replace a queue that the user may have started since.
+            if (sharedPreferences?.getString("last_uri", null) == uri.toString()) {
+                startLibraryRefresh(appContext, userInitiated = false)
+            } else {
+                loadDirectory(appContext, uri)
+            }
+        }
         scanJob = viewModelScope.launch {
-            performDirectoryLoad(context.applicationContext, uri, generation)
+            performDirectoryLoad(appContext, uri, generation)
         }
     }
 
@@ -1118,10 +1148,11 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        val appContext = context.applicationContext
+        restartScanJob = { fullRescanCurrentLibrary(appContext) }
         scanJob = viewModelScope.launch {
             if (!beginScanForGeneration(generation)) return@launch
             try {
-                val appContext = context.applicationContext
                 val previousTracks = (currentCacheSnapshot ?: _preloadedCache.await())
                     ?.takeIf { LibraryScanner.ownsFolder(it, uri) }
                     ?.tracks
@@ -1295,6 +1326,15 @@ class PlayerViewModel : ViewModel() {
             val canRead = hasPersistedReadPermission(appContext, uri)
             if (libraryGeneration.get() != generation) return
 
+            // The queue below needs each file's format, which the scan has not detected yet. Without
+            // it every file would be queued as FLAC, and the validated queue would look different
+            // and replace the provisional one, interrupting playback.
+            metadataExtractor?.fileExtensionCache?.let { extensions ->
+                cachedTracks.forEach { track ->
+                    track.formatExtension?.let { extensions.putIfAbsent(track.uri, it) }
+                }
+            }
+
             if (cachedTracks.isNotEmpty() && canRead && libraryGeneration.get() == generation) {
                 // Provisional restore from cache: show the last library now and keep validating.
                 restoredProvisional = true
@@ -1394,6 +1434,10 @@ class PlayerViewModel : ViewModel() {
         if (!userInitiated && lastCheck != null &&
             elapsedRealtimeMs() - lastCheck < AUTO_REFRESH_INTERVAL_MS
         ) return
+        startLibraryRefresh(context, userInitiated)
+    }
+
+    private fun startLibraryRefresh(context: Context, userInitiated: Boolean) {
         val uri = sharedPreferences?.getString("last_uri", null)?.let(Uri::parse) ?: return
         val appContext = context.applicationContext
         val generation = nextLibraryGeneration()
@@ -1684,20 +1728,17 @@ class PlayerViewModel : ViewModel() {
     }
 
     fun playArtistTrack(context: Context, artistTracks: List<TrackData>, initialIndex: Int) {
-        userLibraryController?.recordPlay(artistTracks[initialIndex].uri.toString())
-        notifyStatsChanged()
+        recordStatistics { recordPlay(artistTracks[initialIndex].uri.toString()) }
         playTrackListCommon(artistTracks, initialIndex)
     }
 
     fun playAlbumTrack(context: Context, albumTracks: List<TrackData>, initialIndex: Int) {
-        userLibraryController?.recordPlay(albumTracks[initialIndex].uri.toString())
-        notifyStatsChanged()
+        recordStatistics { recordPlay(albumTracks[initialIndex].uri.toString()) }
         playTrackListCommon(albumTracks, initialIndex)
     }
 
     fun playAllTrack(context: Context, allTracks: List<TrackData>, initialIndex: Int) {
-        userLibraryController?.recordPlay(allTracks[initialIndex].uri.toString())
-        notifyStatsChanged()
+        recordStatistics { recordPlay(allTracks[initialIndex].uri.toString()) }
         playTrackListCommon(allTracks, initialIndex)
     }
 
@@ -1822,10 +1863,7 @@ class PlayerViewModel : ViewModel() {
     fun next() {
         val controller = playbackController
         if (controller?.hasNextMediaItem() == true) {
-            controller.currentUri()?.toString()?.let {
-                userLibraryController?.recordSkip(it)
-                notifyStatsChanged()
-            }
+            controller.currentUri()?.toString()?.let { recordStatistics { recordSkip(it) } }
         }
         controller?.seekToNext()
     }
@@ -1864,11 +1902,9 @@ class PlayerViewModel : ViewModel() {
 
     fun previous() {
         val controller = playbackController
-        if (controller?.hasPreviousMediaItem() == true) {
-            controller.currentUri()?.toString()?.let {
-                userLibraryController?.recordSkip(it)
-                notifyStatsChanged()
-            }
+        // A few seconds into a track, "previous" restarts it. That is not a skip.
+        if (controller?.seekToPreviousChangesTrack() == true) {
+            controller.currentUri()?.toString()?.let { recordStatistics { recordSkip(it) } }
         }
         controller?.seekToPrevious()
     }
@@ -1999,6 +2035,10 @@ class PlayerViewModel : ViewModel() {
             _isSavingMetadata.value = false
             isSavingMetadataGuard.set(false)
         }
+        val restart = scanStoppedByEdit ?: return
+        scanStoppedByEdit = null
+        // A folder that was chosen during the edit is already being read.
+        if (scanJob?.isActive != true && validateJob?.isActive != true) restart()
     }
 
     private suspend fun refreshTrackAfterEdit(
@@ -2029,6 +2069,11 @@ class PlayerViewModel : ViewModel() {
                 }
             }
             if (generation != null) {
+                scanStoppedByEdit = when {
+                    scanJob?.isActive == true -> restartScanJob
+                    validateJob?.isActive == true -> ({ startLibraryRefresh(context, userInitiated = false) })
+                    else -> null
+                }
                 scanJob?.cancel()
                 validateJob?.cancel()
             }
@@ -2041,7 +2086,11 @@ class PlayerViewModel : ViewModel() {
                 genre = genre, year = year, composer = composer,
                 albumArtist = albumArtist, discNumber = discNumber, comment = comment,
                 originalIndex = originalIndex, uri = trackUri,
-                albumArtBytes = compactArtworkBytes(artBytes), lastModified = System.currentTimeMillis()
+                albumArtBytes = compactArtworkBytes(artBytes), lastModified = System.currentTimeMillis(),
+                // The edit leaves the container and the loudness tags alone. The size is not known
+                // here; without it the next scan simply reads the file again.
+                formatExtension = oldTrack?.formatExtension,
+                replayGainTags = oldTrack?.replayGainTags ?: ReplayGainTags.UNKNOWN
             )
 
             // Rebuild library state with the updated track. The shared grouping keeps this rebuild
@@ -2051,6 +2100,8 @@ class PlayerViewModel : ViewModel() {
                 val allTracks = _artistMap.value.values.flatten().toMutableList()
                 val idx = allTracks.indexOfFirst { it.uri == trackUri }
                 if (idx != -1) allTracks[idx] = updatedTrack else allTracks.add(updatedTrack)
+                // The artist map lists tracks artist by artist; put them back in library order.
+                allTracks.sortBy { it.originalIndex }
 
                 val groups = withContext(Dispatchers.Default) { LibraryGrouping.group(allTracks) }
                 // A newer folder intention that arrived during the file write remains authoritative.
@@ -2058,6 +2109,7 @@ class PlayerViewModel : ViewModel() {
                     synchronized(libraryCommitLock) {
                         if (libraryGeneration.get() == generation) {
                             publishLibraryGroups(groups)
+                            currentCacheSnapshot = currentCacheSnapshot?.copy(tracks = groups.tracks)
                         }
                     }
                 }
@@ -2124,6 +2176,11 @@ class PlayerViewModel : ViewModel() {
         refreshPlaylists()
     }
 
+    fun removeTrackFromPlaylist(playlistId: String, uri: String, occurrence: Int) {
+        userLibraryController?.removeTrackFromPlaylist(playlistId, uri, occurrence)
+        refreshPlaylists()
+    }
+
     fun getPlaylistTracks(playlistId: String, allTracks: List<TrackData>): List<TrackData> {
         return userLibraryController?.getPlaylistTracks(playlistId, allTracks) ?: emptyList()
     }
@@ -2154,7 +2211,7 @@ class PlayerViewModel : ViewModel() {
     private fun refreshRestoredLibraryState() {
         _favorites.value = userLibraryController?.getFavorites() ?: emptySet()
         refreshPlaylists()
-        _statsVersion.value = _statsVersion.value + 1
+        notifyStatsChanged()
     }
 
     fun setSpatialAudioMode(mode: SpatialAudioMode) {
@@ -2225,18 +2282,17 @@ class PlayerViewModel : ViewModel() {
                 _isLoadingRecommendations.value = true
                 _recommendationError.value = null
 
-                if (forceRefresh) recommendationController?.clearCache()
-
                 val result = recommendationController?.getRecommendations(
                     artistMap = _artistMap.value,
-                    allStats = userLibraryController?.getAllStats() ?: emptyMap()
+                    allStats = userLibraryController?.getAllStats() ?: emptyMap(),
+                    forceRefresh = forceRefresh
                 )
 
                 if (result != null) {
                     result.fold(
                         onSuccess = { tracks ->
                             _recommendations.value = tracks
-                            _lastRecommendationUpdate.value = System.currentTimeMillis()
+                            _lastRecommendationUpdate.value = recommendationController?.lastFetchedAt() ?: 0L
                             _recommendationError.value = null
                         },
                         onFailure = { error ->
@@ -2285,7 +2341,20 @@ class PlayerViewModel : ViewModel() {
     val statsVersion: StateFlow<Long> = _statsVersion
 
     fun notifyStatsChanged() {
-        _statsVersion.value = _statsVersion.value + 1
+        _statsVersion.update { it + 1 }
+    }
+
+    /**
+     * Statistics are one JSON document that grows with the number of played songs, so rewriting it
+     * must not hold up the tap that caused it. Writes keep their order, and one that has started
+     * is finished even if the screen closes.
+     */
+    private fun recordStatistics(write: UserLibraryController.() -> Unit) {
+        val controller = userLibraryController ?: return
+        statisticsScope.launch {
+            controller.write()
+            notifyStatsChanged()
+        }
     }
 
     /** The service counts automatic advances and repeats; refresh the statistics on screen. */
@@ -2371,6 +2440,11 @@ class PlayerViewModel : ViewModel() {
         "ogg", "opus" -> "application/ogg"
         "mp3" -> "audio/mpeg"
         else -> "audio/mpeg"
+    }
+
+    /** Whether any screen of the app can be seen. See [PlaybackController.setUiVisible]. */
+    fun setUiVisible(visible: Boolean) {
+        playbackController?.setUiVisible(visible)
     }
 
     override fun onCleared() {

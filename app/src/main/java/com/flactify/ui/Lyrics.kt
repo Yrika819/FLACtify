@@ -30,6 +30,19 @@ internal data class ExternalLyricsLoadResult(
     val lyrics: List<Pair<Long, String>> = emptyList()
 )
 
+/**
+ * A load result together with the track it was loaded for. Loading asks the storage provider and
+ * takes a moment, during which the previous track's result is still in state.
+ */
+internal data class ExternalLyricsForTrack(
+    val trackKey: String? = null,
+    val result: ExternalLyricsLoadResult = ExternalLyricsLoadResult(ExternalLyricsStatus.UNAVAILABLE)
+) {
+    fun resultFor(currentTrackKey: String?): ExternalLyricsLoadResult =
+        if (currentTrackKey != null && currentTrackKey == trackKey) result
+        else ExternalLyricsLoadResult(ExternalLyricsStatus.UNAVAILABLE)
+}
+
 internal fun lyricsForDisplay(
     embedded: List<Pair<Long, String>>,
     external: ExternalLyricsLoadResult,

@@ -69,14 +69,14 @@ fun PlayerScreen(
         ?.let(Uri::parse)
     val track = nowPlaying.current
     val libraryRefreshGeneration by viewModel.libraryRefreshGeneration.collectAsState()
-    val externalLyricsResult by produceState(
-        initialValue = ExternalLyricsLoadResult(ExternalLyricsStatus.UNAVAILABLE),
+    val loadedExternalLyrics by produceState(
+        initialValue = ExternalLyricsForTrack(),
         key1 = track?.identity?.stableKey,
         key2 = selectedTreeUri,
         key3 = libraryRefreshGeneration
     ) {
         val currentTrack = track ?: return@produceState
-        value = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             loadExternalLyrics(
                 resolver = context.contentResolver,
                 trackKey = currentTrack.identity.stableKey,
@@ -85,8 +85,10 @@ fun PlayerScreen(
                 libraryGeneration = libraryRefreshGeneration
             )
         }
+        value = ExternalLyricsForTrack(currentTrack.identity.stableKey, result)
     }
     val trackLyricsKey = track?.identity?.stableKey
+    val externalLyricsResult = loadedExternalLyrics.resultFor(trackLyricsKey)
     var useExternalLyrics by remember(trackLyricsKey) { mutableStateOf(false) }
     var lyricOffsetMs by remember(trackLyricsKey) { mutableLongStateOf(0L) }
     val selectedLyrics = lyricsForDisplay(lyrics, externalLyricsResult, useExternalLyrics)
@@ -109,6 +111,8 @@ fun PlayerScreen(
             .fillMaxSize()
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
+                    // A cancelled swipe must not count towards the next one.
+                    onDragStart = { offsetX = 0f },
                     onDragEnd = {
                         if (offsetX > 150) {
                             viewModel.previous()
@@ -176,7 +180,7 @@ fun PlayerScreen(
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text("FLACTify", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp) },
+                    title = { Text("FLACtify", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp) },
                     navigationIcon = {
                         IconButton(onClick = onOpenLibrary) {
                             Icon(Icons.Default.List, contentDescription = "マイライブラリを開く", tint = Color.White)
@@ -242,7 +246,7 @@ fun PlayerScreen(
                                 fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text("FLAC / WAV / M4A / MP3 に対応", color = Color(0xAAFFFFFF), fontSize = 13.sp)
+                            Text("FLAC / WAV / M4A / MP3 / Ogg / Opus に対応", color = Color(0xAAFFFFFF), fontSize = 13.sp)
                             Button(
                                 onClick = onSelectFolder,
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954))
@@ -409,7 +413,7 @@ fun PlayerScreen(
                             .navigationBarsPadding()
                             .padding(bottom = 16.dp)
                     ) {
-                        PlayerProgress(viewModel)
+                        PlayerProgress(viewModel, trackKey = nowPlaying.transitionGeneration)
 
                     // 操作ボタン
                     Row(
@@ -512,17 +516,18 @@ fun PlayerScreen(
 }
 
 @Composable
-private fun PlayerProgress(viewModel: PlayerViewModel) {
+private fun PlayerProgress(viewModel: PlayerViewModel, trackKey: Long) {
     val position by viewModel.nowPlayingPosition.collectAsState(initial = PositionState())
-    val seekableDuration = position.durationMs?.takeIf { position.isSeekable && it > 0L }
+    val seekableDuration = position.seekableDurationMs
+    val drag = remember(trackKey) { SeekDrag() }
+    val shownPositionMs = drag.shownPositionMs(position)
     Column(modifier = Modifier.fillMaxWidth()) {
         Slider(
             value = if (seekableDuration != null) {
-                (position.positionMs.toFloat() / seekableDuration).coerceIn(0f, 1f)
+                (shownPositionMs.toFloat() / seekableDuration).coerceIn(0f, 1f)
             } else 0f,
-            onValueChange = { fraction ->
-                seekableDuration?.let { viewModel.seekTo((fraction * it).toLong()) }
-            },
+            onValueChange = drag::moveTo,
+            onValueChangeFinished = { drag.release(position)?.let(viewModel::seekTo) },
             enabled = seekableDuration != null,
             colors = SliderDefaults.colors(
                 thumbColor = Color.White,
@@ -535,7 +540,7 @@ private fun PlayerProgress(viewModel: PlayerViewModel) {
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(text = formatTime(position.positionMs), color = Color(0xBBFFFFFF), fontSize = 12.sp)
+            Text(text = formatTime(shownPositionMs), color = Color(0xBBFFFFFF), fontSize = 12.sp)
             Text(
                 text = position.durationMs?.let(::formatTime) ?: "--:--",
                 color = Color(0xBBFFFFFF),
