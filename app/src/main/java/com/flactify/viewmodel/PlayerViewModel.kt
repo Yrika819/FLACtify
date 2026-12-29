@@ -32,8 +32,10 @@ import com.flactify.audio.ReplayGainCorrection
 import com.flactify.audio.ReplayGainPreferences
 import com.flactify.audio.ReplayGainSelection
 import com.flactify.audio.ReplayGainTags
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +47,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.common.util.concurrent.MoreExecutors
@@ -153,6 +156,7 @@ class PlayerViewModel : ViewModel() {
     private var playbackController: PlaybackController? = null
     private var sharedPreferences: SharedPreferences? = null
     private var userLibraryController: UserLibraryController? = null
+    private val statisticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var recommendationController: RecommendationController? = null
     private var metadataExtractor: TrackMetadataExtractor? = null
     private var tagEditor: TagEditor? = null
@@ -1306,6 +1310,15 @@ class PlayerViewModel : ViewModel() {
             val canRead = hasPersistedReadPermission(appContext, uri)
             if (libraryGeneration.get() != generation) return
 
+            // The queue below needs each file's format, which the scan has not detected yet. Without
+            // it every file would be queued as FLAC, and the validated queue would look different
+            // and replace the provisional one, interrupting playback.
+            metadataExtractor?.fileExtensionCache?.let { extensions ->
+                cachedTracks.forEach { track ->
+                    track.formatExtension?.let { extensions.putIfAbsent(track.uri, it) }
+                }
+            }
+
             if (cachedTracks.isNotEmpty() && canRead && libraryGeneration.get() == generation) {
                 // Provisional restore from cache: show the last library now and keep validating.
                 restoredProvisional = true
@@ -1695,20 +1708,17 @@ class PlayerViewModel : ViewModel() {
     }
 
     fun playArtistTrack(context: Context, artistTracks: List<TrackData>, initialIndex: Int) {
-        userLibraryController?.recordPlay(artistTracks[initialIndex].uri.toString())
-        notifyStatsChanged()
+        recordStatistics { recordPlay(artistTracks[initialIndex].uri.toString()) }
         playTrackListCommon(artistTracks, initialIndex)
     }
 
     fun playAlbumTrack(context: Context, albumTracks: List<TrackData>, initialIndex: Int) {
-        userLibraryController?.recordPlay(albumTracks[initialIndex].uri.toString())
-        notifyStatsChanged()
+        recordStatistics { recordPlay(albumTracks[initialIndex].uri.toString()) }
         playTrackListCommon(albumTracks, initialIndex)
     }
 
     fun playAllTrack(context: Context, allTracks: List<TrackData>, initialIndex: Int) {
-        userLibraryController?.recordPlay(allTracks[initialIndex].uri.toString())
-        notifyStatsChanged()
+        recordStatistics { recordPlay(allTracks[initialIndex].uri.toString()) }
         playTrackListCommon(allTracks, initialIndex)
     }
 
@@ -1833,10 +1843,7 @@ class PlayerViewModel : ViewModel() {
     fun next() {
         val controller = playbackController
         if (controller?.hasNextMediaItem() == true) {
-            controller.currentUri()?.toString()?.let {
-                userLibraryController?.recordSkip(it)
-                notifyStatsChanged()
-            }
+            controller.currentUri()?.toString()?.let { recordStatistics { recordSkip(it) } }
         }
         controller?.seekToNext()
     }
@@ -1875,11 +1882,9 @@ class PlayerViewModel : ViewModel() {
 
     fun previous() {
         val controller = playbackController
-        if (controller?.hasPreviousMediaItem() == true) {
-            controller.currentUri()?.toString()?.let {
-                userLibraryController?.recordSkip(it)
-                notifyStatsChanged()
-            }
+        // A few seconds into a track, "previous" restarts it. That is not a skip.
+        if (controller?.seekToPreviousChangesTrack() == true) {
+            controller.currentUri()?.toString()?.let { recordStatistics { recordSkip(it) } }
         }
         controller?.seekToPrevious()
     }
@@ -2052,7 +2057,11 @@ class PlayerViewModel : ViewModel() {
                 genre = genre, year = year, composer = composer,
                 albumArtist = albumArtist, discNumber = discNumber, comment = comment,
                 originalIndex = originalIndex, uri = trackUri,
-                albumArtBytes = compactArtworkBytes(artBytes), lastModified = System.currentTimeMillis()
+                albumArtBytes = compactArtworkBytes(artBytes), lastModified = System.currentTimeMillis(),
+                // The edit leaves the container and the loudness tags alone. The size is not known
+                // here; without it the next scan simply reads the file again.
+                formatExtension = oldTrack?.formatExtension,
+                replayGainTags = oldTrack?.replayGainTags ?: ReplayGainTags.UNKNOWN
             )
 
             // Rebuild library state with the updated track. The shared grouping keeps this rebuild
@@ -2062,6 +2071,8 @@ class PlayerViewModel : ViewModel() {
                 val allTracks = _artistMap.value.values.flatten().toMutableList()
                 val idx = allTracks.indexOfFirst { it.uri == trackUri }
                 if (idx != -1) allTracks[idx] = updatedTrack else allTracks.add(updatedTrack)
+                // The artist map lists tracks artist by artist; put them back in library order.
+                allTracks.sortBy { it.originalIndex }
 
                 val groups = withContext(Dispatchers.Default) { LibraryGrouping.group(allTracks) }
                 // A newer folder intention that arrived during the file write remains authoritative.
@@ -2069,6 +2080,7 @@ class PlayerViewModel : ViewModel() {
                     synchronized(libraryCommitLock) {
                         if (libraryGeneration.get() == generation) {
                             publishLibraryGroups(groups)
+                            currentCacheSnapshot = currentCacheSnapshot?.copy(tracks = groups.tracks)
                         }
                     }
                 }
@@ -2165,7 +2177,7 @@ class PlayerViewModel : ViewModel() {
     private fun refreshRestoredLibraryState() {
         _favorites.value = userLibraryController?.getFavorites() ?: emptySet()
         refreshPlaylists()
-        _statsVersion.value = _statsVersion.value + 1
+        notifyStatsChanged()
     }
 
     fun setSpatialAudioMode(mode: SpatialAudioMode) {
@@ -2296,7 +2308,20 @@ class PlayerViewModel : ViewModel() {
     val statsVersion: StateFlow<Long> = _statsVersion
 
     fun notifyStatsChanged() {
-        _statsVersion.value = _statsVersion.value + 1
+        _statsVersion.update { it + 1 }
+    }
+
+    /**
+     * Statistics are one JSON document that grows with the number of played songs, so rewriting it
+     * must not hold up the tap that caused it. Writes keep their order, and one that has started
+     * is finished even if the screen closes.
+     */
+    private fun recordStatistics(write: UserLibraryController.() -> Unit) {
+        val controller = userLibraryController ?: return
+        statisticsScope.launch {
+            controller.write()
+            notifyStatsChanged()
+        }
     }
 
     /** The service counts automatic advances and repeats; refresh the statistics on screen. */
@@ -2382,6 +2407,11 @@ class PlayerViewModel : ViewModel() {
         "ogg", "opus" -> "application/ogg"
         "mp3" -> "audio/mpeg"
         else -> "audio/mpeg"
+    }
+
+    /** Whether any screen of the app can be seen. See [PlaybackController.setUiVisible]. */
+    fun setUiVisible(visible: Boolean) {
+        playbackController?.setUiVisible(visible)
     }
 
     override fun onCleared() {
