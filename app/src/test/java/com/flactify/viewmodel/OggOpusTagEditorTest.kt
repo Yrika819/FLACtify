@@ -76,6 +76,25 @@ class OggOpusTagEditorTest {
     }
 
     @Test
+    fun `an edit without a new cover returns the cover already in the file`() {
+        val cover = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 1, 2, 3, 0xff.toByte(), 0xd9.toByte())
+        val withCover = File(directory, "with-cover.opus")
+        OggOpusTagEditor.rewrite(
+            File("src/test/resources/audio/opus_tagged.opus"),
+            withCover,
+            OggOpusTagEditor.Changes(emptyMap(), frontCoverJpeg = cover, coverWidth = 2, coverHeight = 2)
+        )
+
+        val result = OggOpusTagEditor.rewrite(
+            withCover,
+            File(directory, "retitled.opus"),
+            OggOpusTagEditor.Changes(mapOf("TITLE" to "New title"))
+        )
+
+        assertTrue(cover.contentEquals(result.frontCoverBytes))
+    }
+
+    @Test
     fun `bad audio page CRC rejects rewrite without changing the input file`() {
         val original = File("src/test/resources/audio/opus_tagged.opus").readBytes()
         val pages = readPages(original)

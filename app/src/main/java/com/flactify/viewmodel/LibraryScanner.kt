@@ -140,6 +140,7 @@ class LibraryScanner(
         shouldPersist: () -> Boolean,
         persistIfCurrent: ((List<TrackData>) -> Unit)?
     ): LibraryScanResult = withContext(Dispatchers.IO) {
+        runCatching { workDirectory(context) }
         val root = try {
             DocumentFile.fromTreeUri(context, folderUri)
         } catch (e: CancellationException) {
@@ -356,7 +357,7 @@ class LibraryScanner(
                         val source = context.contentResolver.openInputStream(file.uri)
                             ?: throw java.io.IOException("Unable to open audio document")
                         source.use { input ->
-                            FileOutputStream(scanFile).use { output -> copyBoundedMetadata(input, output) }
+                            FileOutputStream(scanFile).use { output -> AudioTagPrefix.copy(input, output, fileExt) }
                         }
                         sourceCopied = true
 
@@ -823,7 +824,19 @@ class LibraryScanner(
         fun libraryCacheDirectory(context: Context): File =
             File(context.cacheDir, "flactify-library").apply { mkdirs() }
 
-        fun workDirectory(context: Context): File = File(context.cacheDir, "flactify-work").apply { mkdirs() }
+        private val cleanedWorkDirectories = HashSet<String>()
+
+        /**
+         * Copies of documents that a scan or a tag edit is working on, deleted when it ends. Only a
+         * killed process leaves any behind, so the first use in a process, which comes before this
+         * process has created one, removes whatever is there.
+         */
+        fun workDirectory(context: Context): File = File(context.cacheDir, "flactify-work").apply {
+            mkdirs()
+            synchronized(cleanedWorkDirectories) {
+                if (cleanedWorkDirectories.add(absolutePath)) listFiles()?.forEach { it.delete() }
+            }
+        }
 
         /** How much newly read work an interrupted scan may lose. */
         private const val CHECKPOINT_TRACKS = 50
