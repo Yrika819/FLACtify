@@ -19,6 +19,7 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionResult
 import com.flactify.PlaybackSettings
 import com.flactify.PlaybackStatsBus
+import com.flactify.SleepTimer
 import com.flactify.audio.spatial.SpatialAudioMode
 import com.flactify.audio.spatial.SpatialHrtfMixPercent
 import com.flactify.audio.AudioRouteMonitor
@@ -385,9 +386,7 @@ class PlayerViewModel : ViewModel() {
     val playlists: StateFlow<List<Playlist>> = _playlists
 
     // ── Sleep Timer ──
-    private val _sleepTimerMinutes = MutableStateFlow(0)
-    val sleepTimerMinutes: StateFlow<Int> = _sleepTimerMinutes
-    private var sleepTimerController: SleepTimerController? = null
+    val sleepTimerMinutes: StateFlow<Int> = SleepTimer.minutes
     private val initializationGate = ViewModelInitializationGate()
 
     // ── Recommendations ──
@@ -459,10 +458,6 @@ class PlayerViewModel : ViewModel() {
         observeMeasuredOutput()
         observeServiceRecordedPlays()
         libraryScanner = LibraryScanner(metadataExtractor)
-        sleepTimerController = SleepTimerController(viewModelScope) {
-            playbackController?.pause()
-            _sleepTimerMinutes.value = 0
-        }
         _favorites.value = userLibraryController?.getFavorites() ?: emptySet()
         _playlists.value = userLibraryController?.getPlaylists() ?: emptyList()
 
@@ -2255,19 +2250,10 @@ class PlayerViewModel : ViewModel() {
     }
 
     // ── Sleep Timer ──
-    fun setSleepTimer(minutes: Int) {
-        _sleepTimerMinutes.value = minutes
-        sleepTimerController = sleepTimerController ?: SleepTimerController(viewModelScope) {
-            playbackController?.pause()
-            _sleepTimerMinutes.value = 0
-        }
-        sleepTimerController?.setSleepTimer(minutes)
-    }
+    // Owned by the playback service so it outlives this ViewModel; see SleepTimer.
+    fun setSleepTimer(minutes: Int) = SleepTimer.set(minutes)
 
-    fun cancelSleepTimer() {
-        sleepTimerController?.cancel()
-        _sleepTimerMinutes.value = 0
-    }
+    fun cancelSleepTimer() = SleepTimer.cancel()
 
     // ── Recommendations ──
     private var recommendationsJob: Job? = null
@@ -2459,7 +2445,6 @@ class PlayerViewModel : ViewModel() {
         diagnosticsJob?.cancel()
         scanJob?.cancel()
         validateJob?.cancel()
-        sleepTimerController?.cancel()
         recommendationsJob?.cancel()
         preloadJob?.cancel()
         playbackController?.cleanup()
