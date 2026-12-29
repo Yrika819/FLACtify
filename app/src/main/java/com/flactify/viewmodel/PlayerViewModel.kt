@@ -2041,7 +2041,11 @@ class PlayerViewModel : ViewModel() {
                 genre = genre, year = year, composer = composer,
                 albumArtist = albumArtist, discNumber = discNumber, comment = comment,
                 originalIndex = originalIndex, uri = trackUri,
-                albumArtBytes = compactArtworkBytes(artBytes), lastModified = System.currentTimeMillis()
+                albumArtBytes = compactArtworkBytes(artBytes), lastModified = System.currentTimeMillis(),
+                // The edit leaves the container and the loudness tags alone. The size is not known
+                // here; without it the next scan simply reads the file again.
+                formatExtension = oldTrack?.formatExtension,
+                replayGainTags = oldTrack?.replayGainTags ?: ReplayGainTags.UNKNOWN
             )
 
             // Rebuild library state with the updated track. The shared grouping keeps this rebuild
@@ -2051,6 +2055,8 @@ class PlayerViewModel : ViewModel() {
                 val allTracks = _artistMap.value.values.flatten().toMutableList()
                 val idx = allTracks.indexOfFirst { it.uri == trackUri }
                 if (idx != -1) allTracks[idx] = updatedTrack else allTracks.add(updatedTrack)
+                // The artist map lists tracks artist by artist; put them back in library order.
+                allTracks.sortBy { it.originalIndex }
 
                 val groups = withContext(Dispatchers.Default) { LibraryGrouping.group(allTracks) }
                 // A newer folder intention that arrived during the file write remains authoritative.
@@ -2058,6 +2064,7 @@ class PlayerViewModel : ViewModel() {
                     synchronized(libraryCommitLock) {
                         if (libraryGeneration.get() == generation) {
                             publishLibraryGroups(groups)
+                            currentCacheSnapshot = currentCacheSnapshot?.copy(tracks = groups.tracks)
                         }
                     }
                 }
