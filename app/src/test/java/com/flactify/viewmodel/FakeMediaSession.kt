@@ -22,6 +22,11 @@ internal class FakeMediaSession(initialItems: List<MediaItem> = emptyList()) {
 
     val controller: MediaController = mockk(relaxed = true)
 
+    /** How often the current item was taken out of the queue, which is audible while playing. */
+    var interruptions = 0
+    /** Whether the current item was at any time the last one, so that its end would stop playback. */
+    var lastInQueueWhilePlaying = false
+
     val queueIds: List<String> get() = items.map(MediaItem::mediaId)
     val currentId: String? get() = items.getOrNull(currentIndex)?.mediaId
 
@@ -40,12 +45,24 @@ internal class FakeMediaSession(initialItems: List<MediaItem> = emptyList()) {
         every { controller.play() } answers { playing = items.isNotEmpty() }
         every { controller.pause() } answers { playing = false }
         every { controller.clearMediaItems() } answers {
+            if (playing) interruptions++
             items.clear()
             currentIndex = 0
             positionMs = 0L
             playing = false
         }
         every { controller.addMediaItems(any<List<MediaItem>>()) } answers { items.addAll(firstArg()) }
+        every { controller.replaceMediaItems(any(), any(), any()) } answers {
+            val from = firstArg<Int>()
+            val to = secondArg<Int>()
+            val replacement = thirdArg<List<MediaItem>>()
+            check(currentIndex !in from until to) { "the current item must stay in the queue" }
+            val follows = to > currentIndex
+            repeat(to - from) { items.removeAt(from) }
+            items.addAll(from, replacement)
+            if (!follows) currentIndex += replacement.size - (to - from)
+            lastInQueueWhilePlaying = lastInQueueWhilePlaying || (playing && currentIndex == items.lastIndex)
+        }
         every { controller.addMediaItem(any<Int>(), any()) } answers { items.add(firstArg(), secondArg()) }
         every { controller.removeMediaItem(any()) } answers { items.removeAt(firstArg()) }
         every { controller.setMediaItems(any<List<MediaItem>>(), any(), any()) } answers {

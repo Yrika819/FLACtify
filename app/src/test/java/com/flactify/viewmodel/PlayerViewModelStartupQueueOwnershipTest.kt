@@ -40,6 +40,40 @@ class PlayerViewModelStartupQueueOwnershipTest {
         assertEquals("b", h.session.currentId)
         assertEquals(42_000L, h.session.positionMs)
         assertTrue(h.session.playing)
+        assertEquals("playback must not be interrupted", 0, h.session.interruptions)
+        assertTrue("a song that ends meanwhile must have a next one", !h.session.lastInQueueWhilePlaying)
+    }
+
+    @Test
+    fun `validation of an unchanged library that is not FLAC leaves the queue alone`() = runTest {
+        val h = StartupPlaybackHarness(
+            cached = listOf("a.opus", "b.mp3"), validated = listOf("a.opus", "b.mp3"),
+            formatOf = { it.substringAfterLast('.') }
+        )
+        launch { h.viewModel.performRestoreStartupLibrary(h.context, h.folder) }
+        h.awaitProvisional()
+        val provisional = h.session.items.toList()
+        assertEquals(listOf("application/ogg", "audio/mpeg"), provisional.map { it.localConfiguration?.mimeType })
+        h.session.playing = true
+
+        h.finishValidation()
+        advanceUntilIdle()
+
+        assertEquals(0, h.session.interruptions)
+        assertTrue(provisional.indices.all { provisional[it] === h.session.items[it] })
+    }
+
+    @Test
+    fun `validation replaces the queue when the current song is gone`() = runTest {
+        val h = StartupPlaybackHarness(cached = listOf("a", "b"), validated = listOf("a", "c"))
+        launch { h.viewModel.performRestoreStartupLibrary(h.context, h.folder) }
+        h.awaitProvisional()
+        h.session.currentIndex = 1
+
+        h.finishValidation()
+        advanceUntilIdle()
+
+        assertEquals(listOf("a", "c"), h.session.queueIds)
     }
 
     @Test

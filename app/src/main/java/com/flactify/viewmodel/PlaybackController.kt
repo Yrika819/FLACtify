@@ -353,6 +353,21 @@ class PlaybackController(
             return
         }
 
+        val keptIndex = if (forceRandom || restoreUri != null) -1 else {
+            replaceAroundCurrentItem(mediaController, desiredItems)
+        }
+        if (keptIndex >= 0) {
+            restoreShuffle?.let { mediaController.shuffleModeEnabled = it }
+            restoreRepeat?.let { mediaController.repeatMode = it }
+            if (restoreShuffle != false) {
+                startShuffleRoundFromCurrentItem(
+                    mediaController,
+                    PlaybackShuffleRound.requestFor(desiredItems.map(MediaItem::mediaId), keptIndex)
+                )
+            }
+            return
+        }
+
         val currentUri = currentUri()
         val wasPlaying = mediaController.isPlaying
         val currentPosition = mediaController.currentPosition
@@ -397,6 +412,30 @@ class PlaybackController(
                 )
             }
         }
+    }
+
+    /**
+     * Loads [desired] by changing only what comes before and after the current item, so that the
+     * sound continues while a song elsewhere in the folder was added, removed or retagged.
+     *
+     * @return the current item's index in [desired], or -1 when it is not part of it unchanged and
+     *   nothing was done.
+     */
+    private fun replaceAroundCurrentItem(mediaController: MediaController, desired: List<MediaItem>): Int {
+        val current = mediaController.currentMediaItem ?: return -1
+        val currentIndex = mediaController.currentMediaItemIndex
+        if (currentIndex !in 0 until mediaController.mediaItemCount) return -1
+        val newIndex = desired.indexOfFirst { it.hasSameIdentityAs(current) }
+        if (newIndex < 0) return -1
+        // Each side changes in one step. With a separate removal, a track that ends in between would
+        // find nothing after it and stop the playback.
+        mediaController.replaceMediaItems(
+            currentIndex + 1, mediaController.mediaItemCount, desired.subList(newIndex + 1, desired.size)
+        )
+        mediaController.replaceMediaItems(0, currentIndex, desired.subList(0, newIndex))
+        // Does nothing unless the player had stopped after an error.
+        mediaController.prepare()
+        return newIndex
     }
 
     private fun buildMediaItems(
