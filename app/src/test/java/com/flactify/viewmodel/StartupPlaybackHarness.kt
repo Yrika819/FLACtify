@@ -22,8 +22,10 @@ internal class StartupPlaybackHarness(
     cached: List<String>,
     validated: List<String>,
     serviceQueue: List<String> = emptyList(),
-    val saved: MutableMap<String, Any?> = mutableMapOf()
+    val saved: MutableMap<String, Any?> = mutableMapOf(),
+    private val formatOf: (String) -> String? = { null }
 ) {
+    private val extractor = TrackMetadataExtractor(mockk(relaxed = true))
     val folder: Uri = uri("content://provider/tree/A")
     val gate = CompletableDeferred<Unit>()
     val viewModel = PlayerViewModel()
@@ -47,6 +49,8 @@ internal class StartupPlaybackHarness(
         val scanner = mockk<LibraryScanner>()
         coEvery { scanner.scan(any(), folder, any(), any(), any(), any()) } coAnswers {
             gate.await()
+            // A real scan detects the format of every file it lists.
+            validated.forEach { id -> formatOf(id)?.let { extractor.fileExtensionCache[trackUri(id)] = it } }
             LibraryScanResult(
                 tracks = tracks(*validated.toTypedArray()),
                 files = listOf(mockk<DocumentFile>()),
@@ -68,6 +72,7 @@ internal class StartupPlaybackHarness(
         setField(playbackController, "player", session.controller)
         setField(viewModel, "sharedPreferences", preferences)
         setField(viewModel, "libraryScanner", scanner)
+        setField(viewModel, "metadataExtractor", extractor)
         setField(viewModel, "playbackController", playbackController)
 
         val snapshot = cached.takeIf { it.isNotEmpty() }
@@ -87,7 +92,7 @@ internal class StartupPlaybackHarness(
     }
 
     fun tracks(vararg ids: String) = ids.mapIndexed { index, id ->
-        TrackData(id, "Artist", album = "Album", originalIndex = index, uri = trackUri(id))
+        TrackData(id, "Artist", album = "Album", originalIndex = index, uri = trackUri(id), formatExtension = formatOf(id))
     }
 
     suspend fun awaitProvisional() = awaitLibraryState(message = "the cached library") {

@@ -69,14 +69,14 @@ fun PlayerScreen(
         ?.let(Uri::parse)
     val track = nowPlaying.current
     val libraryRefreshGeneration by viewModel.libraryRefreshGeneration.collectAsState()
-    val externalLyricsResult by produceState(
-        initialValue = ExternalLyricsLoadResult(ExternalLyricsStatus.UNAVAILABLE),
+    val loadedExternalLyrics by produceState(
+        initialValue = ExternalLyricsForTrack(),
         key1 = track?.identity?.stableKey,
         key2 = selectedTreeUri,
         key3 = libraryRefreshGeneration
     ) {
         val currentTrack = track ?: return@produceState
-        value = withContext(Dispatchers.IO) {
+        val result = withContext(Dispatchers.IO) {
             loadExternalLyrics(
                 resolver = context.contentResolver,
                 trackKey = currentTrack.identity.stableKey,
@@ -85,8 +85,10 @@ fun PlayerScreen(
                 libraryGeneration = libraryRefreshGeneration
             )
         }
+        value = ExternalLyricsForTrack(currentTrack.identity.stableKey, result)
     }
     val trackLyricsKey = track?.identity?.stableKey
+    val externalLyricsResult = loadedExternalLyrics.resultFor(trackLyricsKey)
     var useExternalLyrics by remember(trackLyricsKey) { mutableStateOf(false) }
     var lyricOffsetMs by remember(trackLyricsKey) { mutableLongStateOf(0L) }
     val selectedLyrics = lyricsForDisplay(lyrics, externalLyricsResult, useExternalLyrics)

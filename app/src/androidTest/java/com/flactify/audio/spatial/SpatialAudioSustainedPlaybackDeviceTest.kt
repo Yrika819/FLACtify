@@ -278,20 +278,25 @@ class SpatialAudioSustainedPlaybackDeviceTest {
 
             val nativeHeapBeforeEosBytes = Debug.getNativeHeapAllocatedSize()
             val eosDeadlineNanos = System.nanoTime() + EOS_DRAIN_TIMEOUT_MS * 1_000_000L
-            while (!sink.isEnded && System.nanoTime() < eosDeadlineNanos) {
+            // Latch the first ended result, as ExoPlayer does when it enters STATE_ENDED. Reaching the
+            // end resets Media3's position sampling, so a later isEnded call can briefly report a
+            // position a few milliseconds earlier and return false again.
+            var sinkEnded = false
+            while (!sinkEnded && System.nanoTime() < eosDeadlineNanos) {
                 sink.playToEndOfStream()
-                if (!sink.isEnded) Thread.sleep(10)
+                sinkEnded = sink.isEnded
+                if (!sinkEnded) Thread.sleep(10)
             }
             val nativeHeapAfterEosBytes = Debug.getNativeHeapAllocatedSize()
             val eosDiagnostics =
-                "sinkEnded=${sink.isEnded}, sinkPending=${sink.hasPendingData()}, " +
+                "sinkEnded=$sinkEnded, sinkEndedNow=${sink.isEnded}, sinkPending=${sink.hasPendingData()}, " +
                     "spatialPositionUs=${provider.spatialAudioOutput?.positionUs}, " +
                     "tailComplete=${eosDrainState.isFinalTailComplete()}, " +
                     "spatialInfo=${state.info}, trackState=${track.state}, playState=${track.playState}, " +
                     "playbackHeadFrames=${track.playbackHeadPosition}, " +
                     "underruns=${track.underrunCount}"
             Log.i(TAG, "eosDiagnostics $eosDiagnostics")
-            check(sink.isEnded) { "Media3 did not finish EOS: $eosDiagnostics" }
+            check(sinkEnded) { "Media3 did not finish EOS: $eosDiagnostics" }
 
             val elapsedNanos = System.nanoTime() - startedAtNanos
             val cpuElapsedMs = Process.getElapsedCpuTime() - cpuStartMs

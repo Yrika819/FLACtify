@@ -6,6 +6,11 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import com.flactify.audio.ActualOutputInfo
+import com.flactify.audio.PcmEncoding
+import com.flactify.audio.PlaybackDiagnostics
+import com.flactify.audio.PlaybackDiagnosticsBus
+import com.flactify.audio.SourceAudioInfo
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +56,34 @@ class PlayerViewModelNowPlayingStateTest {
         assertEquals("", viewModel.bluetoothCodecInfo.value)
 
         viewModel.cleanup()
+    }
+
+    @Test
+    fun `the measured output stays known on the next track with the same output`() {
+        val viewModel = PlayerViewModel()
+        val context = mockk<Context>(relaxed = true)
+        val output = ActualOutputInfo(pcmEncoding = PcmEncoding.PCM_16BIT, sampleRateHz = 44_100)
+        try {
+            viewModel.handlePlaybackMediaItemTransition(
+                context, MediaMetadata.Builder().setTitle("A").build(), uri("content://library/a")
+            )
+            PlaybackDiagnosticsBus.publishOutput(output)
+            (getField(viewModel, "_diagnostics") as MutableStateFlow<PlaybackDiagnostics>).value =
+                PlaybackDiagnostics(
+                    source = SourceAudioInfo("flac", 44_100, 16, 2),
+                    actualOutput = output
+                )
+
+            viewModel.handlePlaybackMediaItemTransition(
+                context, MediaMetadata.Builder().setTitle("B").build(), uri("content://library/b")
+            )
+
+            assertEquals(output, viewModel.diagnostics.value.actualOutput)
+            assertEquals(SourceAudioInfo.UNKNOWN, viewModel.diagnostics.value.source)
+        } finally {
+            PlaybackDiagnosticsBus.resetAll()
+            viewModel.cleanup()
+        }
     }
 
     @Test
