@@ -8,6 +8,7 @@ import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -92,6 +93,9 @@ class PlaybackController(
     private var cleanedUp = false
     /** Media IDs of the queue [setPlaylist] loaded, or null once the user started another one. */
     private var libraryQueueIds: List<String>? = null
+    private var queueTimeline: Timeline? = null
+    private var queueItems: List<PlaybackQueueItem> = emptyList()
+    private var uiVisible = true
 
     fun initialize(context: Context, onReady: (MediaController) -> Unit, onFailure: () -> Unit) {
         if (initialized || cleanedUp) return
@@ -177,6 +181,11 @@ class PlaybackController(
         object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 if (player !== mediaController) return
+                // Pausing saves the resume point. While hidden, the last update can be seconds old.
+                if (!playing && mediaController.playbackState.let {
+                        it == Player.STATE_READY || it == Player.STATE_BUFFERING
+                    }
+                ) publishPositionAndDuration(mediaController)
                 onPlayingChanged(playing)
                 if (playing) startProgressUpdates()
             }
@@ -234,7 +243,7 @@ class PlaybackController(
             }
 
             override fun onTimelineChanged(
-                timeline: androidx.media3.common.Timeline,
+                timeline: Timeline,
                 reason: Int
             ) {
                 if (player !== mediaController) return
@@ -244,11 +253,13 @@ class PlaybackController(
             override fun onShuffleModeEnabledChanged(enabled: Boolean) {
                 if (player !== mediaController) return
                 onShuffleChanged(enabled)
+                publishQueue(mediaController)
             }
 
             override fun onRepeatModeChanged(mode: Int) {
                 if (player !== mediaController) return
                 onRepeatChanged(mode)
+                publishQueue(mediaController)
             }
         }
 
@@ -278,8 +289,29 @@ class PlaybackController(
         onQueueChanged(queueSnapshot(mediaController))
     }
 
-    private fun queueSnapshot(mediaController: MediaController): PlaybackQueueSnapshot {
-        val items = (0 until mediaController.mediaItemCount).map { index ->
+    private fun queueSnapshot(mediaController: MediaController): PlaybackQueueSnapshot =
+        PlaybackQueueSnapshot(
+            items = queueItems(mediaController),
+            currentIndex = mediaController.currentMediaItemIndex,
+            shuffleEnabled = mediaController.shuffleModeEnabled,
+            repeatMode = mediaController.repeatMode
+        )
+
+    /**
+     * The queue only changes together with its [Timeline], which is immutable. Moving to the next
+     * track or toggling shuffle therefore keeps the list instead of reading thousands of items.
+     */
+    private fun queueItems(mediaController: MediaController): List<PlaybackQueueItem> {
+        val timeline = mediaController.currentTimeline
+        if (timeline !== queueTimeline || queueItems.size != mediaController.mediaItemCount) {
+            queueItems = readQueueItems(mediaController)
+            queueTimeline = timeline
+        }
+        return queueItems
+    }
+
+    private fun readQueueItems(mediaController: MediaController): List<PlaybackQueueItem> =
+        (0 until mediaController.mediaItemCount).map { index ->
             val item = mediaController.getMediaItemAt(index)
             val metadata = item.mediaMetadata
             PlaybackQueueItem(
@@ -290,13 +322,6 @@ class PlaybackController(
                 album = metadata.albumTitle?.toString().orEmpty()
             )
         }
-        return PlaybackQueueSnapshot(
-            items = items,
-            currentIndex = mediaController.currentMediaItemIndex,
-            shuffleEnabled = mediaController.shuffleModeEnabled,
-            repeatMode = mediaController.repeatMode
-        )
-    }
 
     /** Returns the queue directly from MediaController, or an empty snapshot if offline. */
     fun queueSnapshot(): PlaybackQueueSnapshot = player?.let(::queueSnapshot) ?: PlaybackQueueSnapshot()
@@ -680,9 +705,20 @@ class PlaybackController(
         progressJob = scope.launch {
             while (player?.isPlaying == true) {
                 player?.let { publishPositionAndDuration(it) }
-                delay(250)
+                delay(if (uiVisible) VISIBLE_PROGRESS_INTERVAL_MS else HIDDEN_PROGRESS_INTERVAL_MS)
             }
         }
+    }
+
+    /**
+     * Nobody sees the position while the screen is off or another app is in front; then it is only
+     * needed for the resume point, which is saved every few seconds. Coming back publishes the
+     * position at once.
+     */
+    fun setUiVisible(visible: Boolean) {
+        if (uiVisible == visible) return
+        uiVisible = visible
+        if (visible && player?.isPlaying == true) startProgressUpdates()
     }
 
     fun cleanup() {
@@ -695,5 +731,11 @@ class PlaybackController(
         controllerFuture?.let(MediaController::releaseFuture)
         controllerFuture = null
         player = null
+    }
+
+    private companion object {
+        const val VISIBLE_PROGRESS_INTERVAL_MS = 250L
+        /** Below the interval at which the resume point is saved. */
+        const val HIDDEN_PROGRESS_INTERVAL_MS = 2_500L
     }
 }

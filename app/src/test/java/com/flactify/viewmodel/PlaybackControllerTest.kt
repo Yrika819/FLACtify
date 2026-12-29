@@ -13,11 +13,16 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackControllerTest {
     @Test
     fun `playPause pauses when playback is requested during buffering`() {
@@ -139,6 +144,117 @@ class PlaybackControllerTest {
         )
         verify(exactly = 0) { player.moveMediaItem(any(), any()) }
     }
+
+    @Test
+    fun `turning shuffle off updates the published queue`() {
+        val session = FakeMediaSession(listOf(mediaItemFor(track("A", "content://a"))))
+        val published = mutableListOf<PlaybackQueueSnapshot>()
+        val controller = observingController(onQueue = published::add)
+        setPlayer(controller, session.controller)
+        session.listener = controller.createControllerListener(session.controller)
+
+        session.controller.shuffleModeEnabled = true
+        assertEquals(true, published.last().shuffleEnabled)
+        session.controller.shuffleModeEnabled = false
+        assertEquals(false, published.last().shuffleEnabled)
+        session.controller.repeatMode = Player.REPEAT_MODE_ONE
+        assertEquals(Player.REPEAT_MODE_ONE, published.last().repeatMode)
+    }
+
+    @Test
+    fun `the next track reuses the queue and a changed queue is read again`() {
+        val session = FakeMediaSession(
+            listOf(mediaItemFor(track("A", "content://a")), mediaItemFor(track("B", "content://b")))
+        )
+        var timeline = mockk<androidx.media3.common.Timeline>()
+        every { session.controller.currentTimeline } answers { timeline }
+        val published = mutableListOf<PlaybackQueueSnapshot>()
+        val controller = observingController(onQueue = published::add)
+        setPlayer(controller, session.controller)
+        val listener = controller.createControllerListener(session.controller)
+        listener.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+
+        session.currentIndex = 1
+        listener.onMediaItemTransition(session.items[1], Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+
+        assertEquals(1, published.last().currentIndex)
+        assertEquals(listOf("A", "B"), published.last().items.map { it.title })
+        verify(exactly = 2) { session.controller.getMediaItemAt(any()) }
+
+        session.items[0] = mediaItemFor(track("Renamed", "content://a"))
+        timeline = mockk()
+        listener.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED)
+        assertEquals(listOf("Renamed", "B"), published.last().items.map { it.title })
+    }
+
+    @Test
+    fun `position updates slow down while hidden and resume at once`() = runTest {
+        val session = FakeMediaSession(listOf(mediaItemFor(track("A", "content://a")))).apply { playing = true }
+        var updates = 0
+        val controller = observingController(backgroundScope, onProgress = { updates++ })
+        setPlayer(controller, session.controller)
+        controller.createControllerListener(session.controller).onIsPlayingChanged(true)
+        advanceTimeBy(10_001L)
+        assertEquals(41, updates)
+
+        controller.setUiVisible(false)
+        advanceTimeBy(250L)
+        updates = 0
+        advanceTimeBy(10_000L)
+        assertEquals(4, updates)
+
+        controller.setUiVisible(true)
+        updates = 0
+        runCurrent()
+        assertEquals(1, updates)
+        advanceTimeBy(1_001L)
+        assertEquals(5, updates)
+    }
+
+    @Test
+    fun `pausing while hidden reports the position before it is saved`() {
+        val session = FakeMediaSession(listOf(mediaItemFor(track("A", "content://a")))).apply {
+            playing = false
+            positionMs = 12_345L
+        }
+        val events = mutableListOf<String>()
+        val controller = PlaybackController(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            onPlayingChanged = { events += "playing=$it" },
+            onMetadataChanged = { _, _ -> },
+            onTracksChanged = { _, _ -> },
+            onShuffleChanged = {},
+            onRepeatChanged = {},
+            onProgress = { position, _ -> events += "position=$position" }
+        )
+        setPlayer(controller, session.controller)
+        val listener = controller.createControllerListener(session.controller)
+
+        every { session.controller.playbackState } returns Player.STATE_READY
+        listener.onIsPlayingChanged(false)
+        assertEquals(listOf("position=12345", "playing=false"), events)
+
+        // A stopped or emptied player no longer owns a position.
+        events.clear()
+        every { session.controller.playbackState } returns Player.STATE_IDLE
+        listener.onIsPlayingChanged(false)
+        assertEquals(listOf("playing=false"), events)
+    }
+
+    private fun observingController(
+        scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
+        onProgress: () -> Unit = {},
+        onQueue: (PlaybackQueueSnapshot) -> Unit = {}
+    ) = PlaybackController(
+        scope = scope,
+        onPlayingChanged = {},
+        onMetadataChanged = { _, _ -> },
+        onTracksChanged = { _, _ -> },
+        onShuffleChanged = {},
+        onRepeatChanged = {},
+        onProgress = { _, _ -> onProgress() },
+        onQueueChanged = onQueue
+    )
 
     @Test
     fun `callbacks from replaced controller are ignored`() {
