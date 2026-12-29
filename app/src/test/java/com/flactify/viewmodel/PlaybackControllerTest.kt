@@ -609,6 +609,19 @@ class PlaybackControllerTest {
         assertEquals("Same artist", transition?.first?.artist?.toString())
     }
 
+    @Test
+    fun `a tag edit updates every queue entry of the track`() {
+        val edited = track("Old", "content://edited")
+        val other = track("Other", "content://other")
+        val player = mediaControllerWithQueue(listOf(edited, other, edited))
+
+        newController(player).replaceMediaItem(edited.uri, "New", "Artist", "Album")
+
+        verify(exactly = 1) { player.replaceMediaItem(0, match { it.mediaMetadata.title == "New" }) }
+        verify(exactly = 1) { player.replaceMediaItem(2, match { it.mediaMetadata.title == "New" }) }
+        verify(exactly = 0) { player.replaceMediaItem(1, any()) }
+    }
+
     private fun newController(player: MediaController): PlaybackController {
         val controller = PlaybackController(
             scope = CoroutineScope(Dispatchers.Unconfined),
