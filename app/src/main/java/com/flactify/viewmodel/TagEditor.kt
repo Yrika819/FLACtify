@@ -11,9 +11,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withContext
+import org.jaudiotagger.audio.AudioFile
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
+import org.jaudiotagger.tag.Tag
 import org.jaudiotagger.tag.images.AndroidArtwork
+import org.jaudiotagger.tag.wav.WavTag
 import org.json.JSONObject
 import android.util.AtomicFile
 import java.io.File
@@ -130,16 +133,16 @@ class TagEditor internal constructor(
                 rewrite.frontCoverBytes
             } else {
                 val audioFile = AudioFileIO.read(editedFile)
-                val tag = audioFile.tag ?: audioFile.createDefaultTag()
+                val tag = editableTag(audioFile)
                 tag.setField(FieldKey.TITLE, request.title)
                 tag.setField(FieldKey.ARTIST, request.artist)
                 tag.setField(FieldKey.ALBUM, request.album)
-                updateOptionalField(tag, FieldKey.TRACK, request.trackNumber)
+                updateNumberField(tag, sourceFormat, FieldKey.TRACK, FieldKey.TRACK_TOTAL, request.trackNumber)
                 updateOptionalField(tag, FieldKey.GENRE, request.genre)
                 updateOptionalField(tag, FieldKey.YEAR, request.year)
                 updateOptionalField(tag, FieldKey.COMPOSER, request.composer)
                 updateOptionalField(tag, FieldKey.ALBUM_ARTIST, request.albumArtist)
-                updateOptionalField(tag, FieldKey.DISC_NO, request.discNumber)
+                updateNumberField(tag, sourceFormat, FieldKey.DISC_NO, FieldKey.DISC_TOTAL, request.discNumber)
                 updateOptionalField(tag, FieldKey.COMMENT, request.comment)
 
                 request.artworkBitmap?.let { bitmap ->
@@ -258,8 +261,7 @@ class TagEditor internal constructor(
         check(tag.getFirst(FieldKey.TITLE) == request.title) { "Title did not read back" }
         check(tag.getFirst(FieldKey.ARTIST) == request.artist) { "Artist did not read back" }
         check(tag.getFirst(FieldKey.ALBUM) == request.album) { "Album did not read back" }
-        val expectedTrack = request.trackNumber.takeIf(String::isNotBlank).orEmpty()
-        check(tag.getFirst(FieldKey.TRACK) == expectedTrack) { "Track number did not read back" }
+        check(isSameNumber(request.trackNumber, tag.getFirst(FieldKey.TRACK))) { "Track number did not read back" }
         request.artworkBitmap?.let {
             check(tag.firstArtwork?.binaryData?.isNotEmpty() == true) { "Artwork did not read back" }
         }
@@ -278,8 +280,45 @@ class TagEditor internal constructor(
         else -> TagEditFailure(TagEditFailureCategory.SAVE_FAILED, "Tag edit failed", this)
     }
 
+    /**
+     * The tag that is both written and read back. A WAV file that only has a LIST/INFO chunk is
+     * edited through ID3: INFO cannot hold every field, and saving always adds an ID3 chunk, which
+     * then takes precedence when the file is read.
+     */
+    private fun editableTag(audioFile: AudioFile): Tag {
+        val tag = audioFile.tag ?: audioFile.createDefaultTag()
+        if (tag !is WavTag) return tag
+        if (!tag.isExistingId3Tag) tag.syncToId3FromInfoIfEmpty()
+        return tag.iD3Tag
+    }
+
+    /**
+     * Vorbis comments store "3/12" as written. ID3 and MP4 keep the number and the total in
+     * separate numeric values, so the text has to be split for them.
+     */
+    private fun updateNumberField(
+        tag: Tag,
+        format: String,
+        numberKey: FieldKey,
+        totalKey: FieldKey,
+        value: String?
+    ) {
+        val split = value?.let(NUMBER_WITH_TOTAL::matchEntire)?.takeIf { format !in VORBIS_FORMATS }
+        updateOptionalField(tag, numberKey, split?.groupValues?.get(1) ?: value)
+        split?.groupValues?.get(2)?.takeIf(String::isNotEmpty)?.let { tag.setField(totalKey, it) }
+    }
+
+    /** True when a tag that may drop leading zeros or a separate total holds the wanted number. */
+    private fun isSameNumber(requested: String, stored: String): Boolean {
+        if (requested.isBlank()) return stored.isBlank()
+        if (stored == requested) return true
+        val wanted = NUMBER_WITH_TOTAL.matchEntire(requested)?.groupValues?.get(1)?.toIntOrNull() ?: return false
+        // MP4 has no way to tell track 0 from no track number.
+        return wanted == (stored.toIntOrNull() ?: 0)
+    }
+
     private fun updateOptionalField(
-        tag: org.jaudiotagger.tag.Tag,
+        tag: Tag,
         fieldKey: FieldKey,
         value: String?
     ) {
@@ -298,6 +337,8 @@ class TagEditor internal constructor(
     companion object {
         const val MAX_RECOVERY_COPIES = 3
         val SUPPORTED_FORMATS = setOf("flac", "mp3", "m4a", "wav", "ogg", "opus")
+        private val VORBIS_FORMATS = setOf("flac", "ogg")
+        private val NUMBER_WITH_TOTAL = Regex("""\s*(\d+)\s*(?:/\s*(\d+)\s*)?""")
     }
 }
 
