@@ -41,7 +41,7 @@ authority for new work.
 | Gate 3 reconnect paused retention | OPEN RISK. The Owner accepted it as a residual risk for v3.0.0; Gate 3 is not complete and its device test is not authorized to restart. |
 | ReplayGain verification | Merged through PR #43. Owner-reported track-change check passed; per-format and high-sample-rate device checks are not recorded. |
 | EQ playback | Research only, in Draft PR #33. |
-| Instrumentation (`androidTest`) | Compiled for v3.0.0, but the full suite was not executed, including the SharedPreferences tests. |
+| Instrumentation (`androidTest`) | Runs on an API 34 emulator in GitHub Actions (PR #42). All 71 tests passed on `main` at `5a2a6e50e`; no full run on a physical device is recorded. `NowPlayingControllerReconnectDeviceTest` failed in 6 of 264 repeated runs on freshly started emulators and has not been investigated. |
 | Quantitative device performance | NOT MEASURED (PSS, jank, frame time). |
 | M3U relative paths, external LRC | Known SAF-provider limits; see the Phase 8 table below. |
 | Public APK/AAB distribution | BLOCKED by the binary-license gate. |
@@ -103,8 +103,9 @@ The v3.0.1 and v3.0.0 rows are current. The rows for earlier phases are historic
 
 | Area | State | Evidence / limit |
 | --- | --- | --- |
-| v3.0.1 changes, required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the merged heads of PR #39, #40, #41, and #43. |
-| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of PR #39, #40, #41, and #43. The later library refresh change is not covered. The production update from 3.0.0 has not been performed. |
+| v3.0.1 changes, required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the merged heads of PR #39, #40, #41, and #43. After PR #42 and #46–#63 were merged, Android validation, CodeQL, and fresh-extraction compliance passed on `main` at `5a2a6e50e`. |
+| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of PR #39, #40, #41, and #43. Later changes are not covered; see the next row. The production update from 3.0.0 has not been performed. |
+| v3.0.1 later changes, device validation | UNVERIFIED | The library refresh change (PR #45) and PR #47–#60, #62, and #63. For the sleep timer (PR #63), there is no record yet that playback stops on a device. |
 | v3.0.0 required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the approved PR #37 head `6d94f9f`. |
 | v3.0.0 Owner device validation | PASS (Owner-reported) | 56/56 in aggregate: Phase 9A 8/8, 9B 8/8, 9C 21/21, 10A-R2 9/9, 10C 10/10. |
 | v3.0.0 production update from 2.5.2 | PASS (Owner-reported) | Phase 10C: in-place update with existing data and permissions retained. |
