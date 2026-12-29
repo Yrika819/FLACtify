@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 
 /** The output route evidence available from public platform APIs. */
 enum class AudioRouteType {
@@ -121,11 +122,13 @@ class AudioRouteMonitor(private val context: Context) {
         var previousRoute = currentRoute()
         val callback = object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                noisyOutputTracker.onAdded(trackedOutputs(addedDevices))
                 previousRoute = currentRoute()
                 onRouteChanged()
             }
 
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                noisyOutputTracker.onRemoved(trackedOutputs(removedDevices))
                 val bluetoothOutputRemoved = removedDevices?.any { device ->
                     AudioRouteMonitor.isBluetoothOutput(device)
                 } == true
@@ -146,6 +149,24 @@ class AudioRouteMonitor(private val context: Context) {
         }
     }
 
+    /**
+     * Call on the main thread when `ACTION_AUDIO_BECOMING_NOISY` arrives.
+     *
+     * @return true only when the evidence points at a Bluetooth output going away.
+     */
+    fun isBluetoothDisconnectOnNoisy(): Boolean {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return false
+        return try {
+            noisyOutputTracker.isBluetoothDisconnect(
+                trackedOutputs(audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)),
+                currentRoute()
+            )
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /** Stops route observation. Safe to call when not observing. */
     fun stopObserving() {
         val callback = deviceCallback ?: return
@@ -159,6 +180,7 @@ class AudioRouteMonitor(private val context: Context) {
     }
 
     private var deviceCallback: AudioDeviceCallback? = null
+    private val noisyOutputTracker = NoisyOutputTracker(SystemClock::elapsedRealtime)
 
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun activeRouteOnApi33(audioManager: AudioManager): AudioRouteInfo? = try {
@@ -276,6 +298,17 @@ class AudioRouteMonitor(private val context: Context) {
             // TYPE_MULTICHANNEL_GROUP and anything unrecognised.
             else -> AudioRouteType.OTHER_UNKNOWN
         }
+
+        private fun trackedOutputs(
+            devices: Array<out AudioDeviceInfo>?
+        ): List<NoisyOutputTracker.Output> = devices.orEmpty()
+            .filter { it.isSink }
+            .map { device ->
+                NoisyOutputTracker.Output(
+                    device.id,
+                    classify(device.type) ?: AudioRouteType.OTHER_UNKNOWN
+                )
+            }
 
         internal fun isBluetoothOutput(device: AudioDeviceInfo): Boolean =
             device.isSink && classify(device.type) == AudioRouteType.BLUETOOTH

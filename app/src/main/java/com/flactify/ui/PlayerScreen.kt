@@ -1023,8 +1023,8 @@ private fun AudioDiagnosticsSheet(diagnostics: PlaybackDiagnostics) {
         }
 
         Spacer(modifier = Modifier.height(12.dp))
-        DiagnosticsSection("ReplayGain（診断のみ）") {
-            DiagnosticsRow("状態", diagnostics.replayGain.status.name)
+        DiagnosticsSection("ReplayGain") {
+            DiagnosticsRow("状態", diagnostics.replayGain.status.label)
             DiagnosticsRow(
                 "選択ゲイン",
                 diagnostics.replayGain.selectedGainDb?.let { String.format(java.util.Locale.US, "%.2f dB", it) }

@@ -90,6 +90,8 @@ class PlaybackController(
     private var controllerGeneration = 0L
     private var initialized = false
     private var cleanedUp = false
+    /** Media IDs of the queue [setPlaylist] loaded, or null once the user started another one. */
+    private var libraryQueueIds: List<String>? = null
 
     fun initialize(context: Context, onReady: (MediaController) -> Unit, onFailure: () -> Unit) {
         if (initialized || cleanedUp) return
@@ -299,6 +301,20 @@ class PlaybackController(
     /** Returns the queue directly from MediaController, or an empty snapshot if offline. */
     fun queueSnapshot(): PlaybackQueueSnapshot = player?.let(::queueSnapshot) ?: PlaybackQueueSnapshot()
 
+    /**
+     * True when the service holds a queue that is not, or no longer, the one [setPlaylist] loaded:
+     * the user started or edited it, or it outlived the previous screen. The check reads the
+     * service's queue so edits made through another controller count as well.
+     */
+    fun hasQueueToPreserve(): Boolean {
+        val mediaController = player ?: return false
+        val itemCount = mediaController.mediaItemCount
+        if (itemCount == 0) return false
+        val loaded = libraryQueueIds ?: return true
+        return itemCount != loaded.size ||
+            loaded.indices.any { mediaController.getMediaItemAt(it).mediaId != loaded[it] }
+    }
+
     fun setPlaylist(
         tracks: List<TrackData>,
         fileExtension: (Uri) -> String,
@@ -312,6 +328,7 @@ class PlaybackController(
     ) {
         val mediaController = player ?: return
         val desiredItems = buildMediaItems(tracks, fileExtension, mimeType)
+        libraryQueueIds = desiredItems.map(MediaItem::mediaId)
 
         // The startup restore loads the cached queue first and then re-applies the validated
         // queue. When nothing material changed the requested queue is already loaded in the same
@@ -440,6 +457,7 @@ class PlaybackController(
     ) {
         val mediaController = player ?: return
         val items = buildMediaItems(tracks, fileExtension, mimeType)
+        libraryQueueIds = null
         mediaController.setMediaItems(items, initialIndex, 0L)
         mediaController.prepare()
         mediaController.play()

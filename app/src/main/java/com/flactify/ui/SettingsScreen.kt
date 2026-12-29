@@ -146,7 +146,7 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                "実際の再生ルートでBluetoothから別の出力への切り替わりを確認できた場合に一時停止します。予測や接続機器一覧だけの場合は誤停止を防ぐため一時停止しません。",
+                                "Bluetooth機器が切断されたときに一時停止します。オフにすると再生を続けます。有線イヤホンやUSB機器を抜いたときは、この設定に関係なく一時停止します。",
                                 color = Color(0xCCFFFFFF),
                                 fontSize = 12.sp,
                                 lineHeight = 18.sp
@@ -180,7 +180,7 @@ fun SettingsScreen(
                             onClick = { viewModel.fullRescanCurrentLibrary(context) },
                             enabled = hasSelectedLibrary && !isScanning
                         ) {
-                            Text(if (isScanning) "全件を再スキャン中…" else "ライブラリを完全再スキャン")
+                            Text(if (isScanning) "曲を確認中…" else "ライブラリを完全再スキャン")
                         }
                         if (isScanning && scanTotal > 0) {
                             LinearProgressIndicator(
@@ -213,9 +213,9 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("タグを診断", color = Color.White, fontSize = 14.sp)
+                                Text("曲ごとの音量差を補正", color = Color.White, fontSize = 14.sp)
                                 Text(
-                                    "既定ではオフ。現在の曲の補正値だけを表示し、再生音量には適用しません。",
+                                    "ReplayGainタグを使って再生音量をそろえます。既定ではオフ。タグのない曲とWAVは補正しません。",
                                     color = Color(0xCCFFFFFF), fontSize = 12.sp, lineHeight = 18.sp
                                 )
                             }
