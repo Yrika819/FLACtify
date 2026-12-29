@@ -104,7 +104,7 @@ The v3.0.1 and v3.0.0 rows are current. The rows for earlier phases are historic
 | Area | State | Evidence / limit |
 | --- | --- | --- |
 | v3.0.1 changes, required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the merged heads of PR #39, #40, #41, and #43. After PR #42 and #46–#63 were merged, Android validation, CodeQL, and fresh-extraction compliance passed on `main` at `5a2a6e50e`. |
-| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of PR #39, #40, #41, and #43. Later changes are not covered; see the next row. The production update from 3.0.0 has not been performed. |
+| v3.0.1 changes, Owner device validation | PASS (Owner-reported) | 6/6 requested Pixel 7a checks on a debug build of PR #39, #40, #41, and #43. Later changes are not covered; see the next two rows. The production update from 3.0.0 has not been performed. |
 | v3.0.1 sleep timer (PR #63), Owner device validation | PARTIAL (Owner-reported) | The Owner reported on 2026-12-29 that the timer stopped playback on time. The tested build was not recorded. The timer after Android has discarded the screen remains UNVERIFIED. |
 | v3.0.1 later changes, device validation | UNVERIFIED | The library refresh change (PR #45) and PR #47–#60 and #62. |
 | v3.0.0 required CI | PASS | Android validation, CodeQL, fresh-extraction compliance, and LGPL relink passed at the approved PR #37 head `6d94f9f`. |
