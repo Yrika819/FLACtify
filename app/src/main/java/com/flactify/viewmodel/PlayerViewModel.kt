@@ -1110,17 +1110,19 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        // Kept until the next scan, so it must not hold the Activity that asked for this one.
+        val appContext = context.applicationContext
         restartScanJob = {
             // Once songs of the new folder are shown the switch has happened. Switching again would
             // replace a queue that the user may have started since.
             if (sharedPreferences?.getString("last_uri", null) == uri.toString()) {
-                startLibraryRefresh(context.applicationContext, userInitiated = false)
+                startLibraryRefresh(appContext, userInitiated = false)
             } else {
-                loadDirectory(context.applicationContext, uri)
+                loadDirectory(appContext, uri)
             }
         }
         scanJob = viewModelScope.launch {
-            performDirectoryLoad(context.applicationContext, uri, generation)
+            performDirectoryLoad(appContext, uri, generation)
         }
     }
 
@@ -1131,11 +1133,11 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
-        restartScanJob = { fullRescanCurrentLibrary(context.applicationContext) }
+        val appContext = context.applicationContext
+        restartScanJob = { fullRescanCurrentLibrary(appContext) }
         scanJob = viewModelScope.launch {
             if (!beginScanForGeneration(generation)) return@launch
             try {
-                val appContext = context.applicationContext
                 val previousTracks = (currentCacheSnapshot ?: _preloadedCache.await())
                     ?.takeIf { LibraryScanner.ownsFolder(it, uri) }
                     ?.tracks

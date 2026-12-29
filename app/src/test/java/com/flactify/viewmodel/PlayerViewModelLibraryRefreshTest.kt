@@ -241,6 +241,28 @@ class PlayerViewModelLibraryRefreshTest {
     }
 
     @Test
+    fun `starting a stopped folder switch again does not need the screen that asked for it`() = runBlocking {
+        startUp()
+        val started = CompletableDeferred<Unit>()
+        duringScan = { started.complete(Unit); CompletableDeferred<Unit>().await() }
+        val screen = mockk<Context>()
+        every { screen.applicationContext } returns context
+        viewModel.loadDirectory(screen, other)
+        started.await()
+        // The Activity may be gone by now, and what is kept for the restart must not hold on to it.
+        every { screen.applicationContext } throws AssertionError("the closed screen was used")
+
+        duringScan = {}
+        inFolder = tracks("x")
+        editTag("content://provider/a")
+
+        awaitLibraryState(message = "the other folder") {
+            saved["last_uri"] == other.toString() && viewModel.trackList.value == listOf("x")
+        }
+        awaitIdle()
+    }
+
+    @Test
     fun `an import resumed after a tag edit leaves the music that is playing alone`() = runBlocking {
         startUp()
         val shown = CompletableDeferred<Unit>()
