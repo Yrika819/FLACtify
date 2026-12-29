@@ -40,6 +40,18 @@ class UserLibraryControllerTest {
     }
 
     @Test
+    fun `playlist tracks follow a changed library`() {
+        val uri = mockUri("content://one")
+        every { libraryManager.getPlaylists() } returns
+            listOf(Playlist(id = "p1", name = "One", trackUris = listOf("content://one")))
+        val controller = UserLibraryController(libraryManager)
+
+        assertEquals(listOf("Old"), controller.getPlaylistTracks("p1", listOf(track("Old", uri))).map { it.title })
+        assertEquals(listOf("New"), controller.getPlaylistTracks("p1", listOf(track("New", uri))).map { it.title })
+        assertEquals(emptyList<TrackData>(), controller.getPlaylistTracks("p1", emptyList()))
+    }
+
+    @Test
     fun `getStatsFor delegates persisted statistics`() {
         every { libraryManager.getStatsFor("content://one") } returns
             LibraryManager.PlayStats(playCount = 3, skipCount = 1, lastPlayed = 1234L)
