@@ -3,7 +3,7 @@
 This changelog records project releases and notable changes. FLACtify 2.5.2 is a
 personal-use release; it was not published for general public distribution.
 
-## 3.0.1 — unreleased (prepared 2026-12-25)
+## 3.0.1 — unreleased (prepared 2026-12-25, updated 2026-12-29)
 
 - Release identity: `com.flactify`, versionName `3.0.1`, versionCode `19`.
 
@@ -25,6 +25,32 @@ Fixed:
   USB, or Bluetooth output is removed. The Bluetooth setting still controls Bluetooth only (#41).
 - Automatic advances and repeats count as plays, including while no screen is open. Taps are
   still counted once (#40).
+- Starting playback right after launch is no longer cut off when the folder check finishes, in
+  libraries that contain formats other than FLAC. If the queue has to change, the current song
+  keeps playing and only the songs around it are replaced (#49).
+- After the last song ends, or after a stop command, the first tap on play starts playback.
+  It used to take two taps (#60).
+- The sleep timer belongs to the playback service, so it no longer disappears when Android
+  discards the screen during playback. It also saves the position when it pauses (#63).
+- Turning shuffle off enables queue reordering and "play next" at once, instead of only after the
+  next song starts (#53).
+- Pressing "previous" to return to the start of the current song no longer counts as a skip (#50).
+- Lyrics embedded in MP3, WAV (ID3 `USLT`), and M4A files are shown. FLAC lyrics stored as
+  `UNSYNCEDLYRICS` or `UNSYNCHRONISEDLYRICS` are read (#47, #57).
+- The `[offset]` tag in lyrics works in the usual direction: a positive value shows lyrics
+  earlier. It used to be reversed. Manual adjustment is unchanged (#62).
+- An external `.lrc` from the previous song is no longer shown briefly after a song change (#47).
+- Cover art no longer disappears when returning to a song played several songs earlier (#47).
+- Tag editing: WAV files that only have an INFO chunk can be saved, as can track numbers such as
+  "3/12" in MP3, M4A, and WAV and "03" in M4A. The Opus cover, the format and ReplayGain details,
+  and the song order are kept after an edit, and every queue entry of the song is updated (#48).
+- Saving a tag edit during a library scan no longer leaves the scan stopped. It starts again after
+  the edit (#58).
+- The measured output format and spatial audio state are kept across song changes. They used to be
+  reset and stayed unknown until the output changed (#54).
+- A failed refresh of the recommendations keeps the previous ones and says that it failed. "Last
+  updated" shows when they were fetched, not when the screen was opened (#59).
+- A cancelled horizontal swipe on the player no longer adds to the next one (#56).
 
 Added:
 
@@ -33,21 +59,47 @@ Added:
 - ReplayGain can be applied to playback, with peak-based clipping prevention. It is off by
   default. It uses the existing ReplayGain switch, so anyone who had already enabled that switch
   for diagnostics will hear a volume change after updating. WAV files are not corrected (#43).
+- Songs can be removed from a playlist, and added from inside one to another playlist (#55).
+
+Changed:
+
+- Deleting a playlist asks for confirmation. The "add to playlist" list no longer offers smart
+  playlists, which choose their songs by conditions (#55).
+- The seek bar moves playback once, when it is released, and shows the target time while it is
+  dragged (#56).
+- Reading a new FLAC or Opus file copies only its tags and cover instead of the whole file.
+  Working copies left by a killed process are deleted at the next check (#51).
+- The library keeps small covers in memory (up to 8 MiB), and recalculates search, sorting, and
+  playlists only when their data changes (#52).
+- Play statistics are written in the background (#50). While the app is not visible, the playback
+  position is updated every 2.5 seconds instead of four times a second (#53). Notification covers
+  are loaded once per song, scaled down, off the main thread (#54).
+- The app name on the player screen reads "FLACtify", and the start screen also lists Ogg and
+  Opus as supported (#56).
 
 Verification and limits:
 
-- The combined change passes 564 JVM tests. PR #39, #40, #41, and #43 each passed
-  Android validation, CodeQL, fresh-extraction compliance, and LGPL relink before it was merged.
-- The Owner reported that all six requested Pixel 7a checks passed on a debug build of the same
-  app code, before the library refresh change: startup queue, shuffle retention, yielding to
-  another app, output removal, switching spatial audio during playback, and ReplayGain track
-  changes.
-- Existing JVM tests failed intermittently in 2 of 14 full runs of the combined code. One cause
-  is a race in the test, which also reproduces on the 3.0.0 code when the superseded scan is
-  delayed. The cause of the uncaught exceptions reported by the other tests is not known.
-- The library refresh change still needs a device check. Library scan time and other
-  performance metrics were not measured on a device. Gate 3 reconnect paused-retention remains
-  an unresolved conditional risk.
+- `main` at `5a2a6e50e`, which contains every change listed here, passes 634 JVM tests, Android
+  validation, CodeQL, and fresh-extraction compliance. All 71 instrumentation tests passed on an
+  API 34 emulator, including 10 minutes of continuous playback. Emulator results do not replace
+  device checks. PR #42 added the emulator workflow, and PR #61 fixed a test in it that sometimes
+  timed out.
+- PR #39, #40, #41, and #43 each passed Android validation, CodeQL, fresh-extraction compliance,
+  and LGPL relink before they were merged.
+- The Owner reported that all six requested Pixel 7a checks passed on a debug build of PR #39,
+  #40, #41, and #43: startup queue, shuffle retention, yielding to another app, output removal,
+  switching spatial audio during playback, and ReplayGain track changes.
+- UNVERIFIED on a device: the library refresh change (#45) and PR #47–#60, #62, and #63. For the
+  sleep timer (#63), there is no record yet that playback actually stops on a device.
+- Existing JVM tests failed intermittently in 2 of 14 full runs of the earlier combined code. PR
+  #46 fixed two causes, both in the tests: work left over from a previous test, and checks made
+  before a scan had finished. The full suite then passed five times in a row in that PR.
+- `NowPlayingControllerReconnectDeviceTest` failed in 6 of 264 repeated runs on freshly started
+  emulators and has not been investigated. Gate 3 reconnect paused-retention remains an
+  unresolved conditional risk.
+- Library scan time, battery use, and other performance metrics were not measured on a device.
+- Known limits: lyrics embedded in Ogg Vorbis files are not shown. After editing a WAV file, its
+  INFO chunk keeps the old values, so apps that read only INFO show the old title.
 - Not yet signed, tagged, or installed as a production update. Distribution stays limited to
   Owner-authorized personal use.
 
