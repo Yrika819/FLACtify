@@ -248,6 +248,7 @@ open class PlaybackService : MediaSessionService() {
             )
         }
         registerBecomingNoisyReceiver()
+        SleepTimer.attach(::pauseForSleepTimer)
         publishRequestedSpatialMode(spatialAudioMode, spatialAudioHrtfMixPercent)
 
         val intent = Intent(this, MainActivity::class.java).apply {
@@ -821,6 +822,13 @@ open class PlaybackService : MediaSessionService() {
         if (shouldPause) player.pause()
     }
 
+    private fun pauseForSleepTimer() {
+        if (!::player.isInitialized) return
+        // No screen may be left to save the position when playback stops here.
+        persistCurrentPosition()
+        player.pause()
+    }
+
     private fun persistCurrentPosition() {
         if (!::player.isInitialized) return
         val uri = player.currentMediaItem?.localConfiguration?.uri ?: return
@@ -841,6 +849,7 @@ open class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        SleepTimer.detach()
         becomingNoisyReceiver?.let(::unregisterReceiver)
         becomingNoisyReceiver = null
         bluetoothDisconnectMonitor?.stopObserving()
