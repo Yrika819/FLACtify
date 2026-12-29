@@ -20,6 +20,9 @@ class UserLibraryController internal constructor(
     fun addTrackToPlaylist(playlistId: String, uri: String) =
         libraryManager.addTrackToPlaylist(playlistId, uri)
 
+    fun removeTrackFromPlaylist(playlistId: String, uri: String, occurrence: Int) =
+        libraryManager.removeTrackFromPlaylist(playlistId, uri, occurrence)
+
     fun getPlaylistTracks(playlistId: String, allTracks: List<TrackData>): List<TrackData> {
         val playlist = getPlaylists().find { it.id == playlistId } ?: return emptyList()
         playlist.smartQuery?.let {
