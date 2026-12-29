@@ -63,8 +63,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        viewModel.setUiVisible(true)
         // The process usually outlives leaving the app, so look for new songs on every return.
         viewModel.refreshLibrary(this)
+    }
+
+    override fun onStop() {
+        viewModel.setUiVisible(false)
+        super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

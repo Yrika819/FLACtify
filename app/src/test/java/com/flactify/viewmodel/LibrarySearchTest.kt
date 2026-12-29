@@ -45,6 +45,25 @@ class LibrarySearchTest {
         assertFalse(LibrarySearch.matchesNormalized(track(title = "さかな"), query))
     }
 
+    @Test
+    fun `the index matches exactly like an uncached search`() {
+        val tracks = listOf(
+            track(title = "カタカナの歌", artist = "青葉市子"),
+            track(title = "Café del Mar", album = "ＦＬＡＣ"),
+            track(title = "Title", artist = "Art", album = "ist")
+        )
+        val index = LibrarySearchIndex()
+        for (query in listOf("", "ｶﾀ", "市子", "cafe\u0301", "flac", "artist", "titleart", "ist")) {
+            val normalized = LibrarySearch.normalize(query)
+            repeat(2) {
+                assertEquals(
+                    tracks.map { LibrarySearch.matchesNormalized(it, normalized) },
+                    tracks.map { index.matches(it, normalized) }
+                )
+            }
+        }
+    }
+
     private fun track(
         title: String,
         artist: String = "Artist",
