@@ -85,6 +85,7 @@ class TmpQueueReplacementDeviceTest {
         main { player.shuffleModeEnabled = shuffle; player.seekTo(1, 0L); player.play() }
         await("sound") { player.isPlaying && player.currentPosition > 500 }
         events.clear()
+        val startedAt = SystemClock.elapsedRealtime() - main { player.currentPosition }
 
         // Several changes in a row: added in front and behind, removed, same size with other songs, unchanged.
         val versions = listOf(
@@ -101,11 +102,14 @@ class TmpQueueReplacementDeviceTest {
             assertEquals("b", main { player.currentMediaItem!!.mediaId.substringAfterLast('/') })
             assertEquals(version.indexOf("b"), main { player.currentMediaItemIndex })
         }
-        assertEquals("playback was disturbed", emptyList<String>(), events.filter { !it.startsWith("item=b") })
+        assertEquals("playback was disturbed", emptyList<String>(), events.filter { !it.startsWith("item=b") && !it.startsWith("jump=1:0->0") })
         assertTrue(main { player.isPlaying })
         assertTrue(main { player.hasNextMediaItem() })
 
         await("the next song") { player.currentMediaItem?.mediaId?.endsWith("/b") == false && player.isPlaying }
+        // The song took as long as it is, so it was neither restarted nor cut.
+        val took = SystemClock.elapsedRealtime() - startedAt
+        assertTrue("took $took ms, $events", took in TONE_MS - 1_000L..TONE_MS + 2_500L)
         assertTrue("$events", events.any { it.endsWith("/${Player.MEDIA_ITEM_TRANSITION_REASON_AUTO}") })
     }
 
