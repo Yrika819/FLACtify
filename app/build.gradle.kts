@@ -222,6 +222,8 @@ android {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
             it.jvmArgs("-noverify")
+            // Lets tests register the fallback Dispatchers.Main in BackgroundMainDispatcherFactory.
+            it.systemProperty("kotlinx.coroutines.fast.service.loader", "false")
         }
     }
     sourceSets.getByName("androidTest").apply {

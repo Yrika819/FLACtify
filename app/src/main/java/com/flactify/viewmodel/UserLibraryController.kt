@@ -33,8 +33,20 @@ class UserLibraryController internal constructor(
                 )
             )
         }
-        val uriMap = allTracks.associateBy { it.uri.toString() }
-        return playlist.trackUris.mapNotNull { uriMap[it] }
+        val byUri = indexOf(allTracks)
+        return playlist.trackUris.mapNotNull { byUri[it] }
+    }
+
+    /** The playlist tab asks for one playlist after another with the same library. */
+    private class UriIndex(val tracks: List<TrackData>) {
+        val byUri = tracks.associateBy { it.uri.toString() }
+    }
+
+    @Volatile private var uriIndex: UriIndex? = null
+
+    private fun indexOf(allTracks: List<TrackData>): Map<String, TrackData> {
+        val index = uriIndex?.takeIf { it.tracks === allTracks } ?: UriIndex(allTracks).also { uriIndex = it }
+        return index.byUri
     }
 
     fun getCacheDirSize(): Long = libraryManager.getCacheDirSize()

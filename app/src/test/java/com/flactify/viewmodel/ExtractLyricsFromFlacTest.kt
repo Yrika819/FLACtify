@@ -78,6 +78,31 @@ class ExtractLyricsFromFlacTest {
     }
 
     @Test
+    fun `plain lyrics under their standard names are found`() {
+        assertEquals("plain", invokeExtractLyrics(flacWithComments("TITLE=a", "UNSYNCEDLYRICS=plain")))
+        assertEquals("plain", invokeExtractLyrics(flacWithComments("unsyncedlyrics=plain")))
+        assertEquals("plain", invokeExtractLyrics(flacWithComments("UNSYNCHRONISEDLYRICS=plain")))
+    }
+
+    @Test
+    fun `synchronised lyrics win over a plain copy in either order`() {
+        val timed = "LYRICS=[00:01.00]timed"
+        val plain = "UNSYNCEDLYRICS=plain"
+        assertEquals("[00:01.00]timed", invokeExtractLyrics(flacWithComments(plain, timed)))
+        assertEquals("[00:01.00]timed", invokeExtractLyrics(flacWithComments(timed, plain)))
+        assertEquals("plain", invokeExtractLyrics(flacWithComments("LYRICS=", plain)))
+    }
+
+    private fun flacWithComments(vararg comments: String): InputStream {
+        val encoded = comments.map { it.toByteArray() }
+        val size = 4 + 4 + encoded.sumOf { 4 + it.size }
+        val block = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).putInt(0).putInt(encoded.size)
+        encoded.forEach { block.putInt(it.size).put(it) }
+        val header = ByteBuffer.allocate(4).putInt((0x84 shl 24) or size)
+        return ByteArrayInputStream("fLaC".toByteArray() + header.array() + block.array())
+    }
+
+    @Test
     fun `extractLyricsFromFlac handles short provider reads`() {
         val data = createMinimalFlacWithLyrics("[00:00.01]Short reads")
         val result = invokeExtractLyrics(ShortReadInputStream(data))
