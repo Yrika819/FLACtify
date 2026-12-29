@@ -33,6 +33,22 @@ class PlaybackControllerTest {
     }
 
     @Test
+    fun `previous only changes the track near its start and with a track before it`() {
+        val player = mockk<MediaController>(relaxed = true)
+        val controller = newController(player)
+        every { player.maxSeekToPreviousPosition } returns 3_000L
+        fun changes(hasPrevious: Boolean, position: Long): Boolean {
+            every { player.hasPreviousMediaItem() } returns hasPrevious
+            every { player.currentPosition } returns position
+            return controller.seekToPreviousChangesTrack()
+        }
+
+        assertTrue(changes(hasPrevious = true, position = 3_000L))
+        assertTrue(!changes(hasPrevious = true, position = 3_001L))
+        assertTrue(!changes(hasPrevious = false, position = 0L))
+    }
+
+    @Test
     fun `playPause starts playback when there is no outstanding play request`() {
         val player = mockk<MediaController>(relaxed = true)
         every { player.isPlaying } returns false
@@ -591,6 +607,19 @@ class PlaybackControllerTest {
         assertEquals(uri, transition?.second)
         assertEquals("Same title", transition?.first?.title?.toString())
         assertEquals("Same artist", transition?.first?.artist?.toString())
+    }
+
+    @Test
+    fun `a tag edit updates every queue entry of the track`() {
+        val edited = track("Old", "content://edited")
+        val other = track("Other", "content://other")
+        val player = mediaControllerWithQueue(listOf(edited, other, edited))
+
+        newController(player).replaceMediaItem(edited.uri, "New", "Artist", "Album")
+
+        verify(exactly = 1) { player.replaceMediaItem(0, match { it.mediaMetadata.title == "New" }) }
+        verify(exactly = 1) { player.replaceMediaItem(2, match { it.mediaMetadata.title == "New" }) }
+        verify(exactly = 0) { player.replaceMediaItem(1, any()) }
     }
 
     private fun newController(player: MediaController): PlaybackController {

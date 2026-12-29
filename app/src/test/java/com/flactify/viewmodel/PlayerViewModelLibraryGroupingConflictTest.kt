@@ -363,6 +363,48 @@ class PlayerViewModelLibraryGroupingConflictTest {
     }
 
     @Test
+    fun `a tag edit keeps the library order and what the edit did not change`() = runBlocking {
+        harness = Harness()
+        val gain = com.flactify.audio.ReplayGainTags(trackGainDb = -6.5)
+        // A compilation: the artists are not in alphabetical order.
+        val original = listOf("zulu", "alpha", "mike").mapIndexed { index, artist ->
+            track("Song $index", artist, "compilation").copy(
+                originalIndex = index, formatExtension = "opus", replayGainTags = gain
+            )
+        }
+        harness.grant(harness.a, read = true, write = true)
+        harness.scanResult(harness.a) { LibraryScanResult(original, emptyList(), changed = true) }
+        harness.background { it.viewModel.performDirectoryLoad(it.context, harness.a) }
+        // The snapshot is the last thing a load publishes before it reports the library as ready.
+        harness.awaitUntil { it.viewModel.startupState.value is StartupState.Ready }
+
+        harness.viewModel.performUpdateTrackTags(
+            appContext = harness.context,
+            trackUri = original[1].uri,
+            title = "Renamed",
+            artist = "alpha",
+            album = "compilation",
+            trackNumber = "",
+            genre = null,
+            year = null,
+            composer = null,
+            albumArtist = null,
+            discNumber = null,
+            comment = null,
+            artworkBitmap = null,
+            onComplete = {}
+        )
+
+        val album = harness.viewModel.albumMap.value.getValue("compilation")
+        assertEquals(listOf("Song 0", "Renamed", "Song 2"), album.map { it.title })
+        assertEquals(listOf("Song 0", "Renamed", "Song 2"), harness.viewModel.trackList.value)
+        assertEquals("opus", album[1].formatExtension)
+        assertEquals(gain, album[1].replayGainTags)
+        val snapshot = getField(harness.viewModel, "currentCacheSnapshot") as LibraryCacheSnapshot
+        assertEquals(listOf("Song 0", "Renamed", "Song 2"), snapshot.tracks.map { it.title })
+    }
+
+    @Test
     fun `a library with a distinct artist per track still groups in the shown order`() = runBlocking {
         harness = Harness()
         val many = library("unique", count = 4_000)

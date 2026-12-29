@@ -20,11 +20,13 @@ import com.flactify.audio.PlaybackDiagnosticsBus
 import com.flactify.audio.spatial.SpatialAudioMode
 import com.google.common.util.concurrent.ListenableFuture
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -41,6 +43,11 @@ import kotlin.math.sin
  * Real WAV files are decoded and played through PlaybackService, so this exercises the same
  * ExoPlayer timeline/auto-advance path as production instead of only inspecting the shuffle order.
  * The queue is intentionally short (three 1.2 s tones) to keep the run bounded.
+ *
+ * All tests share one service instance, as the app does. Replacing the service between tests lets
+ * System UI, while it cleans up the previous session, dismiss the notification the next test has
+ * just posted under the same key. Media3 handles that dismissal as a stop command, so playback
+ * went idle right after it started and never ended.
  */
 @RunWith(AndroidJUnit4::class)
 class PlaybackAutoAdvanceDeviceTest {
@@ -79,7 +86,6 @@ class PlaybackAutoAdvanceDeviceTest {
                 .build()
         }
 
-        appContext.stopService(Intent(appContext, PlaybackService::class.java))
         val token = SessionToken(
             appContext,
             ComponentName(appContext, PlaybackService::class.java)
@@ -103,9 +109,6 @@ class PlaybackAutoAdvanceDeviceTest {
                 controller.pause()
                 controller.release()
             }
-        }
-        if (::appContext.isInitialized) {
-            appContext.stopService(Intent(appContext, PlaybackService::class.java))
         }
     }
 
@@ -200,6 +203,23 @@ class PlaybackAutoAdvanceDeviceTest {
         assertFalse(PlaybackDiagnosticsBus.playbackOrder.value.shuffleModeEnabled)
     }
 
+    @Test
+    fun playAfterTheEndRestartsTheLastTrack() {
+        onMainThread {
+            controller.shuffleModeEnabled = false
+            controller.repeatMode = Player.REPEAT_MODE_OFF
+        }
+        startQueue(TRACK_COUNT - 1, requestRound = false)
+        awaitEnded()
+        // The play request outlives the queue, so a play button must not read it as "playing".
+        assertTrue(onMainThread { controller.playWhenReady })
+
+        onMainThread { controller.play() }
+        await("playback to restart") { onMainThread { controller.isPlaying } }
+        assertEquals(TRACK_COUNT - 1, onMainThread { controller.currentMediaItemIndex })
+        awaitEnded()
+    }
+
     private fun startQueue(startIndex: Int, requestRound: Boolean): List<Int> {
         advanced.clear()
         transitions.clear()
@@ -276,7 +296,10 @@ class PlaybackAutoAdvanceDeviceTest {
 
     private fun awaitEnded() {
         await("playback end") {
-            onMainThread { controller.playbackState == Player.STATE_ENDED }
+            // Idle here means a stop command or an error, so waiting longer cannot help.
+            val state = onMainThread { controller.playbackState }
+            assertNotEquals("playback was stopped before its end", Player.STATE_IDLE, state)
+            state == Player.STATE_ENDED
         }
     }
 
@@ -345,11 +368,31 @@ class PlaybackAutoAdvanceDeviceTest {
         throw AssertionError("Timed out waiting for $label")
     }
 
-    private companion object {
-        const val TRACK_COUNT = 3
-        const val TONE_MILLIS = 1_200
-        const val CONTROLLER_TIMEOUT_SECONDS = 10L
-        const val TIMEOUT_MS = 20_000L
-        const val POLL_INTERVAL_MS = 40L
+    companion object {
+        private const val TRACK_COUNT = 3
+        private const val TONE_MILLIS = 1_200
+        private const val CONTROLLER_TIMEOUT_SECONDS = 10L
+        private const val TIMEOUT_MS = 20_000L
+        private const val POLL_INTERVAL_MS = 40L
+
+        @BeforeClass
+        @JvmStatic
+        fun stopServiceLeftByOtherTests() = stopPlaybackService()
+
+        @AfterClass
+        @JvmStatic
+        fun stopSharedService() = stopPlaybackService()
+
+        /**
+         * On the main thread, so it cannot fall between the service's startForegroundService() and
+         * startForeground() calls, which Android answers by crashing the process.
+         */
+        private fun stopPlaybackService() {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val context = instrumentation.targetContext
+            instrumentation.runOnMainSync {
+                context.stopService(Intent(context, PlaybackService::class.java))
+            }
+        }
     }
 }
