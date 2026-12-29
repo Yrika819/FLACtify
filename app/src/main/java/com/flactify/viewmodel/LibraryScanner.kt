@@ -322,7 +322,6 @@ class LibraryScanner(
                 var albumArtist: String? = null
                 var discNumber: String? = null
                 var comment: String? = null
-                var artBytes: ByteArray? = null
                 var replayGain = com.flactify.audio.ReplayGainTags.UNKNOWN
 
                 val fileExt = detectedExt
@@ -376,7 +375,6 @@ class LibraryScanner(
                                 tag.getFirst(FieldKey.ALBUM_ARTIST).takeIf { it.isNotBlank() }?.let { albumArtist = it.trim() }
                                 tag.getFirst(FieldKey.DISC_NO).takeIf { it.isNotBlank() }?.let { discNumber = it.trim() }
                                 tag.getFirst(FieldKey.COMMENT).takeIf { it.isNotBlank() }?.let { comment = it.trim() }
-                                tag.firstArtwork?.let { artBytes = compactArtworkBytes(it.binaryData) }
                             }
                         } catch (e: Exception) {
                             // Opus tags are read below because jaudiotagger 3.0.1 has no Opus reader.
@@ -395,7 +393,6 @@ class LibraryScanner(
                                 tags["ALBUMARTIST"]?.takeIf { it.isNotBlank() }?.let { albumArtist = it }
                                 tags["DISCNUMBER"]?.takeIf { it.isNotBlank() }?.let { discNumber = it }
                                 tags["COMMENT"]?.takeIf { it.isNotBlank() }?.let { comment = it }
-                                tags["METADATA_BLOCK_PICTURE"]?.let(OpusTags::decodePicture)?.let(::compactArtworkBytes)?.let { artBytes = it }
                             }
                         }
                     }
@@ -462,7 +459,6 @@ class LibraryScanner(
                         comment = comment,
                         originalIndex = index,
                         uri = file.uri,
-                        albumArtBytes = artBytes,
                         lastModified = fileLastMod,
                         formatExtension = fileExt,
                         fileSize = fileSize,
