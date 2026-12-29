@@ -24,6 +24,9 @@ internal data class LrcLine(
  * LRC timestamps are represented as milliseconds because that is the timing contract used by
  * the player. Fractions with more than three digits are accepted, with sub-millisecond precision
  * truncated at the contract boundary. Metadata tags (including [offset]) are not lyric lines.
+ *
+ * A positive [offset] shows lyrics sooner and a negative one later, as LRC files define it. This is
+ * the opposite sign of the manual adjustment in the lyrics sheet, which is added to the timestamps.
  */
 internal object LrcParser {
     private val lineTimestamp = Regex(
@@ -112,7 +115,7 @@ internal object LrcParser {
             if (effectiveTimestamps.isNotEmpty() && cleanedText.isNotEmpty()) {
                 effectiveTimestamps.forEach { timestamp ->
                     timed += IndexedLine(
-                        timestampMs = addOffset(timestamp, offsetMs),
+                        timestampMs = shiftEarlier(timestamp, offsetMs),
                         text = cleanedText,
                         words = words,
                         sourceOrder = sourceOrder++
@@ -124,7 +127,10 @@ internal object LrcParser {
         }
 
         timed.sortWith(compareBy<IndexedLine> { it.timestampMs }.thenBy { it.sourceOrder })
-        return (timed + untimed).map { LrcLine(it.timestampMs, it.text, it.words) }
+        // Clamp only after sorting so lines pulled before the start keep their order. A negative
+        // timestamp would otherwise mark the line as untimed and hide it.
+        return timed.map { LrcLine(it.timestampMs.coerceAtLeast(0L), it.text, it.words) } +
+            untimed.map { LrcLine(it.timestampMs, it.text, it.words) }
     }
 
     private fun parseWords(
@@ -142,7 +148,7 @@ internal object LrcParser {
             val start = match.range.last + 1
             val end = matches.getOrNull(index + 1)?.range?.first ?: textWithMarkers.length
             val text = textWithMarkers.substring(start, end).trim()
-            LrcWord(addOffset(timestamp, offsetMs), text)
+            LrcWord(shiftEarlier(timestamp, offsetMs).coerceAtLeast(0L), text)
         }
     }
 
@@ -173,10 +179,10 @@ internal object LrcParser {
         return baseMs + fractionMs
     }
 
-    private fun addOffset(timestampMs: Long, offsetMs: Long): Long = try {
-        Math.addExact(timestampMs, offsetMs)
+    private fun shiftEarlier(timestampMs: Long, offsetMs: Long): Long = try {
+        Math.subtractExact(timestampMs, offsetMs)
     } catch (_: ArithmeticException) {
-        if (offsetMs < 0L) Long.MIN_VALUE else Long.MAX_VALUE
+        if (offsetMs > 0L) Long.MIN_VALUE else Long.MAX_VALUE
     }
 
     private data class IndexedLine(
