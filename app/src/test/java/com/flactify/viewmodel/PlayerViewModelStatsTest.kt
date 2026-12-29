@@ -1,9 +1,12 @@
 package com.flactify.viewmodel
 
 import androidx.arch.core.executor.testing.InstantTaskExecutorRule
+import androidx.lifecycle.viewModelScope
+import com.flactify.PlaybackStatsBus
 import io.mockk.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import org.junit.*
@@ -50,6 +53,20 @@ class PlayerViewModelStatsTest {
 
         val version = viewModel.statsVersion.first()
         assertEquals(3L, version)
+    }
+
+    @Test
+    fun `statsVersion follows plays recorded by the service`() {
+        val viewModel = PlayerViewModel()
+        viewModel.observeServiceRecordedPlays()
+        advanceUntilIdle()
+        assertEquals(0L, viewModel.statsVersion.value)
+
+        PlaybackStatsBus.notifyPlayRecorded()
+        advanceUntilIdle()
+
+        assertEquals(1L, viewModel.statsVersion.value)
+        viewModel.viewModelScope.cancel()
     }
 
     @Test

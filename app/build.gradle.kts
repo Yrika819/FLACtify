@@ -148,8 +148,8 @@ android {
         applicationId = "com.flactify"
         minSdk = 26
         targetSdk = 36
-        versionCode = 18
-        versionName = "3.0.0"
+        versionCode = 19
+        versionName = "3.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -222,6 +222,8 @@ android {
         unitTests.isReturnDefaultValues = true
         unitTests.all {
             it.jvmArgs("-noverify")
+            // Lets tests register the fallback Dispatchers.Main in BackgroundMainDispatcherFactory.
+            it.systemProperty("kotlinx.coroutines.fast.service.loader", "false")
         }
     }
     sourceSets.getByName("androidTest").apply {

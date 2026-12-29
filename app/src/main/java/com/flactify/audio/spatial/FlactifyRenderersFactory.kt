@@ -11,6 +11,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import com.flactify.audio.ReplayGainAudioSink
+import com.flactify.audio.ReplayGainPreferences
 
 /** Keeps Studio processing at the Media3 AudioOutput boundary so Float32 PCM is processed too. */
 @OptIn(UnstableApi::class)
@@ -18,7 +20,8 @@ internal class FlactifyRenderersFactory(
     context: Context,
     private val eosDrainState: SpatialEosDrainState,
     private val spatialMode: SpatialAudioMode,
-    private val playbackQueueState: SpatialPlaybackQueueState
+    private val playbackQueueState: SpatialPlaybackQueueState,
+    private val replayGainPreferences: () -> ReplayGainPreferences
 ) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(
         context: Context,
@@ -30,7 +33,10 @@ internal class FlactifyRenderersFactory(
             .setEnableAudioOutputPlaybackParameters(
                 enableAudioOutputPlaybackParams || spatialMode == SpatialAudioMode.STUDIO
             )
-        return SpatialAudioSink(builder.build(), eosDrainState)
+        return SpatialAudioSink(
+            ReplayGainAudioSink(builder.build(), replayGainPreferences),
+            eosDrainState
+        )
     }
 
     override fun buildAudioRenderers(

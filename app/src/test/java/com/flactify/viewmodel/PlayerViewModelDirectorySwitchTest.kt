@@ -52,9 +52,7 @@ class PlayerViewModelDirectorySwitchTest {
         harness.scanner.coEveryScan(harness.b, success("B"))
         harness.viewModel.loadDirectory(harness.context, harness.b)
         awaitLibraryState(message = "folder B to be published and persisted") {
-            harness.viewModel.trackList.value == listOf("B") &&
-                harness.lastUri == harness.b.toString() &&
-                harness.viewModel.isReady.value
+            harness.scanFinished()
         }
         advanceUntilIdle()
 
@@ -124,6 +122,50 @@ class PlayerViewModelDirectorySwitchTest {
     }
 
     @Test
+    fun `folder switch adopts readable tracks and lists the failed documents`() = runTest {
+        val harness = Harness()
+        harness.activateA(this)
+        harness.scanner.coEveryScan(harness.b, partial("B"))
+
+        harness.viewModel.loadDirectory(harness.context, harness.b)
+        awaitLibraryState(message = "the partially read folder B to be published") {
+            harness.scanFinished()
+        }
+        advanceUntilIdle()
+
+        assertEquals(listOf("B"), harness.viewModel.trackList.value)
+        assertEquals(harness.b.toString(), harness.lastUri)
+        assertEquals(listOf("broken.flac"), harness.viewModel.scanFailures.value)
+        assertEquals(StartupState.Ready, harness.viewModel.startupState.value)
+    }
+
+    @Test
+    fun `full rescan adopts readable tracks and hands the previous library to the scanner`() = runTest {
+        val harness = Harness()
+        harness.activateA(this)
+        val previous = slot<List<TrackData>>()
+        mockkStatic(Uri::class)
+        try {
+            every { Uri.parse(harness.a.toString()) } returns harness.a
+            coEvery {
+                harness.scanner.fullRescan(any(), harness.a, any(), any(), any(), capture(previous))
+            } returns partial("A2")
+
+            harness.viewModel.fullRescanCurrentLibrary(harness.context)
+            awaitLibraryState(message = "the partially read rescan to be published") {
+                harness.scanFinished()
+            }
+            advanceUntilIdle()
+        } finally {
+            unmockkStatic(Uri::class)
+        }
+
+        assertEquals(listOf("A2"), harness.viewModel.trackList.value)
+        assertEquals(listOf("A"), previous.captured.map { it.title })
+        assertEquals(listOf("broken.flac"), harness.viewModel.scanFailures.value)
+    }
+
+    @Test
     fun `inaccessible persisted folder at startup reports failure without committing empty library`() = runBlocking {
         val harness = Harness()
         harness.lastUri = harness.a.toString()
@@ -183,13 +225,17 @@ class PlayerViewModelDirectorySwitchTest {
             state.value = value
         }
 
+        /**
+         * A commit publishes one value after another on another thread. Seeing the first of them
+         * does not mean that the rest is there, so tests wait for the whole scan.
+         */
+        fun scanFinished(): Boolean = (getField(viewModel, "scanJob") as Job).isCompleted
+
         suspend fun activateA(scope: TestScope) {
             scanner.coEveryScan(a, success("A"))
             viewModel.loadDirectory(context, a)
             awaitLibraryState(message = "folder A to be published and persisted") {
-                viewModel.trackList.value == listOf("A") &&
-                    lastUri == a.toString() &&
-                    viewModel.isReady.value
+                scanFinished()
             }
             scope.advanceUntilIdle()
             assertEquals(listOf("A"), viewModel.trackList.value)
@@ -207,6 +253,13 @@ class PlayerViewModelDirectorySwitchTest {
         tracks = listOf(TrackData(title, "Artist", originalIndex = 0, uri = mockUri("content://track/$title"))),
         files = listOf(mockk<DocumentFile>()),
         changed = true
+    )
+
+    private fun partial(title: String) = success(title).copy(
+        files = listOf(mockk<DocumentFile>(), mockk<DocumentFile>()),
+        failedFiles = listOf("broken.flac"),
+        scanSucceeded = false,
+        failure = IllegalStateException("One or more files could not be read")
     )
 
     private fun failed(error: Exception) = LibraryScanResult(

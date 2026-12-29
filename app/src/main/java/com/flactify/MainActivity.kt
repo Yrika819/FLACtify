@@ -61,6 +61,12 @@ class MainActivity : ComponentActivity() {
         uri?.let { viewModel.loadDirectory(this, it) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        // The process usually outlives leaving the app, so look for new songs on every return.
+        viewModel.refreshLibrary(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 

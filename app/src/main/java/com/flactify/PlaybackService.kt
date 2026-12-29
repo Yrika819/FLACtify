@@ -1,11 +1,15 @@
 package com.flactify
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.MediaItem
@@ -28,9 +32,11 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.flactify.audio.AudioRouteMonitor
+import com.flactify.audio.PlaybackAudioFocus
 import com.flactify.audio.PlaybackAudioObserver
 import com.flactify.audio.PlaybackDiagnosticsBus
 import com.flactify.audio.PlaybackOrderInfo
+import com.flactify.audio.ReplayGainPreferences
 import com.flactify.audio.spatial.FlactifyRenderersFactory
 import com.flactify.audio.spatial.NativeSpatialEngine
 import com.flactify.audio.spatial.SpatialAudioMode
@@ -46,16 +52,20 @@ import com.flactify.audio.spatial.SpatialPcmEngine
 import com.flactify.audio.spatial.SpatialPipelineInfo
 import com.flactify.audio.spatial.SpatialPipelineState
 import com.flactify.audio.spatial.SpatialPlaybackQueueState
+import com.flactify.audio.shouldPauseForBecomingNoisy
+import com.flactify.viewmodel.LibraryManager
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import java.util.concurrent.Executors
 
 @OptIn(UnstableApi::class)
 open class PlaybackService : MediaSessionService() {
     private lateinit var player: ExoPlayer
     private var mediaSession: MediaSession? = null
     private var bluetoothDisconnectMonitor: AudioRouteMonitor? = null
+    private var becomingNoisyReceiver: BroadcastReceiver? = null
     private var audioObserver: AnalyticsListener? = null
     private var spatialAudioMode = SpatialAudioMode.OFF
     private var spatialAudioHrtfMixPercent = SpatialHrtfMixPercent.DEFAULT_PERCENT
@@ -63,6 +73,16 @@ open class PlaybackService : MediaSessionService() {
     private var spatialPipelineGeneration: Long = 0L
     private var nextSpatialPipelineGeneration: Long = 0L
     private val spatialPlaybackQueueState = SpatialPlaybackQueueState()
+    /** Written on the main thread, read by the playback thread of every player this owns. */
+    @Volatile
+    private var replayGainPreferences = ReplayGainPreferences()
+    // SharedPreferences keeps only a weak reference to its listeners.
+    private val replayGainPreferencesListener =
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener { preferences, key ->
+            if (key == null || key in PlaybackSettings.REPLAY_GAIN_KEYS) {
+                replayGainPreferences = PlaybackSettings.readReplayGainPreferences(preferences)
+            }
+        }
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val spatialGainRamp by lazy {
         SpatialGainRamp(
@@ -70,6 +90,9 @@ open class PlaybackService : MediaSessionService() {
             cancelScheduled = mainHandler::removeCallbacks
         )
     }
+    // Statistics are one JSON document, so each write is kept off the player's thread.
+    private val statsExecutor = Executors.newSingleThreadExecutor()
+    private val playStatistics by lazy { LibraryManager(applicationContext) }
     private var spatialModeTransitionInProgress = false
     private var spatialModeTransitionCompletion: ((Boolean) -> Unit)? = null
     private var spatialModeTransitionVolume: Float? = null
@@ -212,6 +235,10 @@ open class PlaybackService : MediaSessionService() {
             SpatialHrtfMixPercent.MIN_PERCENT,
             SpatialHrtfMixPercent.MAX_PERCENT
         )
+        getSharedPreferences(PlaybackSettings.PREFERENCES_NAME, Context.MODE_PRIVATE).also {
+            replayGainPreferences = PlaybackSettings.readReplayGainPreferences(it)
+            it.registerOnSharedPreferenceChangeListener(replayGainPreferencesListener)
+        }
         player = buildPlayer(spatialAudioMode, spatialAudioHrtfMixPercent)
         attachPlaybackObservers(player)
         bluetoothDisconnectMonitor = AudioRouteMonitor(this).also { monitor ->
@@ -220,6 +247,7 @@ open class PlaybackService : MediaSessionService() {
                 onBluetoothOutputRemoved = ::pauseForBluetoothDisconnectIfEnabled
             )
         }
+        registerBecomingNoisyReceiver()
         publishRequestedSpatialMode(spatialAudioMode, spatialAudioHrtfMixPercent)
 
         val intent = Intent(this, MainActivity::class.java).apply {
@@ -286,7 +314,9 @@ open class PlaybackService : MediaSessionService() {
 
         return ExoPlayer.Builder(
             this,
-            FlactifyRenderersFactory(this, eosDrainState, mode, spatialPlaybackQueueState)
+            FlactifyRenderersFactory(this, eosDrainState, mode, spatialPlaybackQueueState) {
+                replayGainPreferences
+            }
         )
             .setAudioOutputProvider(
                 SpatialAudioOutputProvider(
@@ -303,6 +333,7 @@ open class PlaybackService : MediaSessionService() {
                 DefaultMediaSourceFactory(getPlaybackDataSourceFactory(this))
             )
             .setLoadControl(customLoadControl)
+            .setAudioAttributes(PlaybackAudioFocus.ATTRIBUTES, true)
             .build()
     }
 
@@ -317,6 +348,7 @@ open class PlaybackService : MediaSessionService() {
             )
         )
         publishPlaybackOrder(target)
+        target.addListener(PlaybackPlayCounter(::recordPlay))
         target.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 PlaybackDiagnosticsBus.resetForMediaItemTransition()
@@ -339,6 +371,14 @@ open class PlaybackService : MediaSessionService() {
                 publishPlaybackOrder(target)
             }
         })
+    }
+
+    private fun recordPlay(uri: String) {
+        statsExecutor.execute {
+            runCatching { playStatistics.recordPlay(uri) }
+                .onSuccess { PlaybackStatsBus.notifyPlayRecorded() }
+                .onFailure { Log.w("FLACtify", "Could not record a play", it) }
+        }
     }
 
     private fun publishPlaybackOrder(target: ExoPlayer) {
@@ -457,6 +497,12 @@ open class PlaybackService : MediaSessionService() {
             return
         }
 
+        if (!PlaybackAudioFocus.canHandOver(player)) {
+            // Keep the current player: it resumes by itself when the call or prompt ends.
+            completion(false)
+            return
+        }
+
         cancelPendingFadeIn()
         spatialModeTransitionInProgress = true
         spatialModeTransitionCompletion = completion
@@ -497,6 +543,12 @@ open class PlaybackService : MediaSessionService() {
         }
 
         fun swapPlayersAtSilence() {
+            if (!PlaybackAudioFocus.canHandOver(previousPlayer)) {
+                // Focus was suspended during the fade-out.
+                replacement.release()
+                restorePlayerAfterFailedModeSwitch(previousPlayer, targetVolume)
+                return
+            }
             val items = (0 until previousPlayer.mediaItemCount)
                 .map(previousPlayer::getMediaItemAt)
             val currentIndex = previousPlayer.currentMediaItemIndex
@@ -530,7 +582,7 @@ open class PlaybackService : MediaSessionService() {
 
             try {
                 session.setPlayer(replacement)
-                if (shouldResume) replacement.play()
+                PlaybackAudioFocus.handOver(previousPlayer, replacement, resume = shouldResume)
             } catch (_: RuntimeException) {
                 spatialPipelineGeneration = previousPipelineGeneration
                 rollbackSpatialPlayerReplacement(
@@ -646,6 +698,7 @@ open class PlaybackService : MediaSessionService() {
     ) {
         runCatching { session.setPlayer(previousPlayer) }
         runCatching { replacement.release() }
+        runCatching { PlaybackAudioFocus.takeBack(previousPlayer) }
         PlaybackDiagnosticsBus.publishSpatial(previousSpatialInfo)
         startGainRamp(previousPlayer, targetVolume) {
             spatialModeTransitionVolume = null
@@ -731,13 +784,39 @@ open class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
 
     private fun pauseForBluetoothDisconnectIfEnabled() {
-        if (!::player.isInitialized || !player.playWhenReady) return
-        val shouldPause = getSharedPreferences(
-            PlaybackSettings.PREFERENCES_NAME,
-            Context.MODE_PRIVATE
-        ).getBoolean(
-            PlaybackSettings.PAUSE_ON_BLUETOOTH_DISCONNECT_KEY,
-            PlaybackSettings.PAUSE_ON_BLUETOOTH_DISCONNECT_DEFAULT
+        if (::player.isInitialized && pauseOnBluetoothDisconnect()) player.pause()
+    }
+
+    private fun pauseOnBluetoothDisconnect(): Boolean = getSharedPreferences(
+        PlaybackSettings.PREFERENCES_NAME,
+        Context.MODE_PRIVATE
+    ).getBoolean(
+        PlaybackSettings.PAUSE_ON_BLUETOOTH_DISCONNECT_KEY,
+        PlaybackSettings.PAUSE_ON_BLUETOOTH_DISCONNECT_DEFAULT
+    )
+
+    /**
+     * Media3's own noisy handling cannot exempt Bluetooth, which the user can opt out of pausing
+     * for, so the service handles the same broadcast itself.
+     */
+    private fun registerBecomingNoisyReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                    pauseForBecomingNoisy()
+                }
+            }
+        }
+        registerReceiver(receiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        becomingNoisyReceiver = receiver
+    }
+
+    private fun pauseForBecomingNoisy() {
+        if (!::player.isInitialized) return
+        val shouldPause = shouldPauseForBecomingNoisy(
+            bluetoothDisconnect =
+                bluetoothDisconnectMonitor?.isBluetoothDisconnectOnNoisy() == true,
+            pauseOnBluetoothDisconnect = pauseOnBluetoothDisconnect()
         )
         if (shouldPause) player.pause()
     }
@@ -762,6 +841,8 @@ open class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        becomingNoisyReceiver?.let(::unregisterReceiver)
+        becomingNoisyReceiver = null
         bluetoothDisconnectMonitor?.stopObserving()
         bluetoothDisconnectMonitor = null
         cancelPendingFadeIn()
@@ -772,6 +853,10 @@ open class PlaybackService : MediaSessionService() {
         mediaSession?.release()
         mediaSession = null
         if (::player.isInitialized) player.release()
+        getSharedPreferences(PlaybackSettings.PREFERENCES_NAME, Context.MODE_PRIVATE)
+            .unregisterOnSharedPreferenceChangeListener(replayGainPreferencesListener)
+        // Lets an already queued write finish.
+        statsExecutor.shutdown()
         super.onDestroy()
     }
 }
