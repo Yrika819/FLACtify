@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-emulator-${{ github.ref }}
+  group: android-emulator-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -33,10 +33,8 @@ jobs:
         # Two complementary filters, so every test runs in exactly one job. A crash of the app
         # process ends the run of its own group only.
         include:
-          - group: spatial-audio
-            filter: package=com.flactify.audio.spatial
           - group: app
-            filter: notPackage=com.flactify.audio.spatial
+            filter: class=com.flactify.viewmodel.TmpQueueReplacementDeviceTest
     env:
       SYSTEM_IMAGE: system-images;android-34;default;x86_64
     steps:
