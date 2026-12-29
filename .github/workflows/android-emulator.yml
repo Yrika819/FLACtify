@@ -12,6 +12,8 @@ on:
       - 'scripts/summarize-android-tests.py'
       - '.github/workflows/android-emulator.yml'
   workflow_dispatch:
+  push:
+    branches: ['claude/project-thread-woppq8']
 
 permissions:
   contents: read
