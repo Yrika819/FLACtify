@@ -2282,18 +2282,17 @@ class PlayerViewModel : ViewModel() {
                 _isLoadingRecommendations.value = true
                 _recommendationError.value = null
 
-                if (forceRefresh) recommendationController?.clearCache()
-
                 val result = recommendationController?.getRecommendations(
                     artistMap = _artistMap.value,
-                    allStats = userLibraryController?.getAllStats() ?: emptyMap()
+                    allStats = userLibraryController?.getAllStats() ?: emptyMap(),
+                    forceRefresh = forceRefresh
                 )
 
                 if (result != null) {
                     result.fold(
                         onSuccess = { tracks ->
                             _recommendations.value = tracks
-                            _lastRecommendationUpdate.value = System.currentTimeMillis()
+                            _lastRecommendationUpdate.value = recommendationController?.lastFetchedAt() ?: 0L
                             _recommendationError.value = null
                         },
                         onFailure = { error ->
