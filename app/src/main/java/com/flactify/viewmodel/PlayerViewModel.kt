@@ -360,6 +360,10 @@ class PlayerViewModel : ViewModel() {
 
     private var metadataJob: Job? = null
     private var scanJob: Job? = null
+    /** Starts what [scanJob] is doing from the beginning. */
+    private var restartScanJob: () -> Unit = {}
+    /** The scan that a tag edit had to stop, to be started again once the edit is finished. */
+    private var scanStoppedByEdit: (() -> Unit)? = null
     private var preloadJob: Job? = null
 
     private val _isSavingMetadata = MutableStateFlow(false)
@@ -1121,8 +1125,19 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        // Kept until the next scan, so it must not hold the Activity that asked for this one.
+        val appContext = context.applicationContext
+        restartScanJob = {
+            // Once songs of the new folder are shown the switch has happened. Switching again would
+            // replace a queue that the user may have started since.
+            if (sharedPreferences?.getString("last_uri", null) == uri.toString()) {
+                startLibraryRefresh(appContext, userInitiated = false)
+            } else {
+                loadDirectory(appContext, uri)
+            }
+        }
         scanJob = viewModelScope.launch {
-            performDirectoryLoad(context.applicationContext, uri, generation)
+            performDirectoryLoad(appContext, uri, generation)
         }
     }
 
@@ -1133,10 +1148,11 @@ class PlayerViewModel : ViewModel() {
         validateJob = null
         scanJob?.cancel()
         val generation = nextLibraryGeneration()
+        val appContext = context.applicationContext
+        restartScanJob = { fullRescanCurrentLibrary(appContext) }
         scanJob = viewModelScope.launch {
             if (!beginScanForGeneration(generation)) return@launch
             try {
-                val appContext = context.applicationContext
                 val previousTracks = (currentCacheSnapshot ?: _preloadedCache.await())
                     ?.takeIf { LibraryScanner.ownsFolder(it, uri) }
                     ?.tracks
@@ -1418,6 +1434,10 @@ class PlayerViewModel : ViewModel() {
         if (!userInitiated && lastCheck != null &&
             elapsedRealtimeMs() - lastCheck < AUTO_REFRESH_INTERVAL_MS
         ) return
+        startLibraryRefresh(context, userInitiated)
+    }
+
+    private fun startLibraryRefresh(context: Context, userInitiated: Boolean) {
         val uri = sharedPreferences?.getString("last_uri", null)?.let(Uri::parse) ?: return
         val appContext = context.applicationContext
         val generation = nextLibraryGeneration()
@@ -2015,6 +2035,10 @@ class PlayerViewModel : ViewModel() {
             _isSavingMetadata.value = false
             isSavingMetadataGuard.set(false)
         }
+        val restart = scanStoppedByEdit ?: return
+        scanStoppedByEdit = null
+        // A folder that was chosen during the edit is already being read.
+        if (scanJob?.isActive != true && validateJob?.isActive != true) restart()
     }
 
     private suspend fun refreshTrackAfterEdit(
@@ -2045,6 +2069,11 @@ class PlayerViewModel : ViewModel() {
                 }
             }
             if (generation != null) {
+                scanStoppedByEdit = when {
+                    scanJob?.isActive == true -> restartScanJob
+                    validateJob?.isActive == true -> ({ startLibraryRefresh(context, userInitiated = false) })
+                    else -> null
+                }
                 scanJob?.cancel()
                 validateJob?.cancel()
             }
