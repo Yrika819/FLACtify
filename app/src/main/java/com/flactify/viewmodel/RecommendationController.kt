@@ -11,10 +11,13 @@ class RecommendationController internal constructor(
 
     fun clearCache() = recommendationManager.clearCache()
 
+    suspend fun lastFetchedAt(): Long = withContext(Dispatchers.IO) { recommendationManager.lastFetchedAt() }
+
     suspend fun getRecommendations(
         artistMap: Map<String, List<TrackData>>,
-        allStats: Map<String, LibraryManager.PlayStats>
+        allStats: Map<String, LibraryManager.PlayStats>,
+        forceRefresh: Boolean = false
     ): Result<List<RecommendedTrack>> = withContext(Dispatchers.IO) {
-        recommendationManager.getRecommendations(artistMap, allStats)
+        recommendationManager.getRecommendations(artistMap, allStats, forceRefresh)
     }
 }

@@ -165,6 +165,7 @@ class TrackMetadataExtractor(private val context: Context) {
                     albumArtCache[uri] = art
                 } else {
                     albumArtCache.remove(uri)
+                    themeColorCache.remove(uri)
                 }
                 albumArt = art
 
@@ -185,7 +186,7 @@ class TrackMetadataExtractor(private val context: Context) {
                 }
             }
 
-            val parsedLyrics = extractLyrics(uri, ext, retriever)
+            val parsedLyrics = extractLyrics(uri, ext)
 
             val formatName = when (ext) {
                 "flac" -> "FLAC"
@@ -228,18 +229,15 @@ class TrackMetadataExtractor(private val context: Context) {
 
     private suspend fun extractLyrics(
         uri: Uri,
-        ext: String,
-        retriever: MediaMetadataRetriever
+        ext: String
     ): List<Pair<Long, String>> {
         var parsedLyrics = emptyList<Pair<Long, String>>()
-        var lyricsLoaded = false
 
         if (ext == "flac") {
             context.contentResolver.openInputStream(uri)?.use { inputStream ->
                 val rawLyrics = extractLyricsFromFlac(inputStream)
                 if (!rawLyrics.isNullOrEmpty()) {
                     parsedLyrics = parseLyrics(rawLyrics)
-                    lyricsLoaded = true
                 }
             }
         }
@@ -250,29 +248,13 @@ class TrackMetadataExtractor(private val context: Context) {
                 val rawLyrics = tags["LYRICS"] ?: tags["UNSYNCEDLYRICS"] ?: tags["UNSYNCHRONISEDLYRICS"]
                 if (!rawLyrics.isNullOrBlank()) {
                     parsedLyrics = parseLyrics(rawLyrics)
-                    lyricsLoaded = parsedLyrics.isNotEmpty()
                 }
             }
         }
 
-        if (!lyricsLoaded) {
-            val lyricsRetriever = MediaMetadataRetriever()
-            try {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
-                    lyricsRetriever.setDataSource(fd.fileDescriptor)
-                    val rawLyrics = try {
-                        lyricsRetriever.extractMetadata(1000)
-                            ?: lyricsRetriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE + 14)
-                    } catch (ex: Exception) {
-                        null
-                    }
-                    parsedLyrics = parseLyrics(rawLyrics)
-                }
-            } finally {
-                try {
-                    lyricsRetriever.release()
-                } catch (_: Exception) {
-                }
+        if (EmbeddedLyrics.supports(ext)) {
+            context.contentResolver.openInputStream(uri)?.use { inputStream ->
+                parsedLyrics = parseLyrics(EmbeddedLyrics.read(inputStream, ext))
             }
         }
 
@@ -285,6 +267,10 @@ class TrackMetadataExtractor(private val context: Context) {
         }
 
         val cachedArt = albumArtCache[uri]
+        // The artwork cache is small and evicts by size, while the other caches keep every track.
+        // A remembered theme colour means the track has artwork, so its absence here is an
+        // eviction: report a miss and let the caller read the file again.
+        if (cachedArt == null && themeColorCache.containsKey(uri)) return null
         val themeColor = themeColorCache[uri] ?: DEFAULT_THEME_COLOR
 
         val spec = audioSpecCache[uri] ?: AudioSpec()
@@ -461,6 +447,9 @@ class TrackMetadataExtractor(private val context: Context) {
 
         val userCommentListLength = readLittleEndianInt() ?: return null
         if (userCommentListLength < 0 || userCommentListLength > MAX_FLAC_COMMENT_COUNT) return null
+        // Taggers often store synchronised text in LYRICS and a plain copy in UNSYNCEDLYRICS, in
+        // any order, so the plain copy is only used when the block has nothing better.
+        var unsyncedLyrics: String? = null
         repeat(userCommentListLength) {
             val commentLength = readLittleEndianInt() ?: return null
             if (commentLength < 0 || commentLength.toLong() > remaining) return null
@@ -476,17 +465,23 @@ class TrackMetadataExtractor(private val context: Context) {
             val comment = String(commentBytes, Charsets.UTF_8)
 
             if (comment.startsWith("LYRICS=", ignoreCase = true) ||
-                comment.startsWith("UNSUCHEDLYRICS=", ignoreCase = true) ||
                 comment.startsWith("SUBTITLE=", ignoreCase = true)
             ) {
-                return comment.substringAfter("=")
+                val lyrics = comment.substringAfter("=")
+                if (lyrics.isNotBlank()) return lyrics
+            }
+            if (unsyncedLyrics.isNullOrBlank() &&
+                (comment.startsWith("UNSYNCEDLYRICS=", ignoreCase = true) ||
+                    comment.startsWith("UNSYNCHRONISEDLYRICS=", ignoreCase = true))
+            ) {
+                unsyncedLyrics = comment.substringAfter("=")
             }
         }
         // A valid comment block may carry trailing bytes. They are not part of the comment list,
         // but consume them before returning so this helper remains correct if reused by a caller
         // that continues parsing metadata blocks.
         skipFully(inputStream, remaining)
-        return null
+        return unsyncedLyrics
     }
 
     private fun readFully(inputStream: InputStream, buffer: ByteArray): Boolean {

@@ -191,6 +191,16 @@ class LyricsTest {
     }
 
     @Test
+    fun `external lyrics of the previous track are not shown while the next ones load`() {
+        val found = ExternalLyricsLoadResult(ExternalLyricsStatus.FOUND, listOf(1_000L to "first song"))
+        val loaded = ExternalLyricsForTrack("first", found)
+
+        assertEquals(found, loaded.resultFor("first"))
+        assertTrue(lyricsForDisplay(emptyList(), loaded.resultFor("second"), preferExternal = false).isEmpty())
+        assertEquals(ExternalLyricsStatus.UNAVAILABLE, loaded.resultFor(null).status)
+    }
+
+    @Test
     fun `ambiguous same-name LRC entries are rejected rather than guessed`() {
         val fixture = providerFixture(siblingRows = listOf(
             listOf("id-one", "song.lrc", 1_000L, 10L),

@@ -205,6 +205,110 @@ class PlayerViewModelLibraryRefreshTest {
         assertEquals(listOf("x"), session.queueIds.map { it.substringAfterLast('/') })
     }
 
+    @Test
+    fun `a check stopped by a tag edit is started again`() = runBlocking {
+        startUp()
+        val started = CompletableDeferred<Unit>()
+        duringScan = { started.complete(Unit); CompletableDeferred<Unit>().await() }
+        viewModel.refreshLibrary(context, userInitiated = true)
+        started.await()
+
+        duringScan = {}
+        inFolder = tracks("a", "b", "c")
+        editTag("content://provider/a")
+
+        awaitLibraryState(message = "the new song") { viewModel.trackList.value.size == 3 }
+        awaitIdle()
+        assertEquals(3, scans)
+    }
+
+    @Test
+    fun `a folder switch stopped by a tag edit still happens`() = runBlocking {
+        startUp()
+        val started = CompletableDeferred<Unit>()
+        duringScan = { started.complete(Unit); CompletableDeferred<Unit>().await() }
+        viewModel.loadDirectory(context, other)
+        started.await()
+
+        duringScan = {}
+        inFolder = tracks("x")
+        editTag("content://provider/a")
+
+        awaitLibraryState(message = "the other folder") {
+            saved["last_uri"] == other.toString() && viewModel.trackList.value == listOf("x")
+        }
+        awaitIdle()
+    }
+
+    @Test
+    fun `starting a stopped folder switch again does not need the screen that asked for it`() = runBlocking {
+        startUp()
+        val started = CompletableDeferred<Unit>()
+        duringScan = { started.complete(Unit); CompletableDeferred<Unit>().await() }
+        val screen = mockk<Context>()
+        every { screen.applicationContext } returns context
+        viewModel.loadDirectory(screen, other)
+        started.await()
+        // The Activity may be gone by now, and what is kept for the restart must not hold on to it.
+        every { screen.applicationContext } throws AssertionError("the closed screen was used")
+
+        duringScan = {}
+        inFolder = tracks("x")
+        editTag("content://provider/a")
+
+        awaitLibraryState(message = "the other folder") {
+            saved["last_uri"] == other.toString() && viewModel.trackList.value == listOf("x")
+        }
+        awaitIdle()
+    }
+
+    @Test
+    fun `an import resumed after a tag edit leaves the music that is playing alone`() = runBlocking {
+        startUp()
+        val shown = CompletableDeferred<Unit>()
+        duringScan = { publish ->
+            publish(LibraryScanProgress(9, 2, "y", emptyList(), checkpoint = tracks("x", "y")))
+            shown.complete(Unit)
+            CompletableDeferred<Unit>().await()
+        }
+        viewModel.loadDirectory(context, other)
+        shown.await()
+        awaitLibraryState(message = "the new queue") { session.queueIds.size == 2 && session.queueIds[0].endsWith("x") }
+        // The user goes on to play a queue of their own from the new folder.
+        viewModel.playAllTrack(context, tracks("y"), 0)
+        session.playing = true
+        val playing = session.queueIds
+
+        duringScan = {}
+        inFolder = tracks("x", "y", "z")
+        editTag("content://provider/x")
+
+        awaitLibraryState(message = "the rest of the folder") { viewModel.trackList.value.size == 3 }
+        awaitIdle()
+        assertEquals(playing, session.queueIds)
+        assertTrue(session.playing)
+    }
+
+    @Test
+    fun `a tag edit alone starts no scan`() = runBlocking {
+        startUp()
+        editTag("content://provider/a")
+        awaitIdle()
+        assertEquals(1, scans)
+    }
+
+    private suspend fun editTag(uri: String) {
+        val editor = mockk<TagEditor>()
+        coEvery { editor.updateTrackTags(any(), any(), any(), any()) } returns Result.success(TagEditResult(null))
+        setField(viewModel, "tagEditor", editor)
+        every { scanner.saveCache(any(), any(), any()) } returns Unit
+        var saved = false
+        viewModel.performUpdateTrackTags(
+            context, TestUri(uri), "Edited", "Artist", "Album", "1", null, null, null, null, null, null, null, { saved = it }
+        )
+        assertTrue(saved)
+    }
+
     private suspend fun startUp() {
         viewModel.performRestoreStartupLibrary(context, folder)
         awaitIdle()

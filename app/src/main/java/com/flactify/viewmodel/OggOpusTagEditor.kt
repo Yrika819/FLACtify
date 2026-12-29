@@ -130,17 +130,15 @@ internal object OggOpusTagEditor {
                 FileOutputStreamSync.sync(destination)
 
                 return RewriteResult(
-                    frontCoverBytes = changes.frontCoverJpeg ?: readFrontCover(originalTags, replacementTags)
+                    frontCoverBytes = changes.frontCoverJpeg ?: readFrontCover(replacementTags)
                 )
             }
         }
     }
 
-    private fun readFrontCover(original: ByteArray, updated: ByteArray): ByteArray? {
-        val tags = OpusTags.read(updated.inputStream())
-        return tags["METADATA_BLOCK_PICTURE"]?.let(OpusTags::decodePicture)
-            ?: OpusTags.read(original.inputStream())["METADATA_BLOCK_PICTURE"]?.let(OpusTags::decodePicture)
-    }
+    /** [packet] is a bare OpusTags packet, not an Ogg stream. */
+    private fun readFrontCover(packet: ByteArray): ByteArray? =
+        OpusTags.readPacketValues(packet)["METADATA_BLOCK_PICTURE"]?.lastOrNull()?.let(OpusTags::decodePicture)
 
     private data class Page(
         val bytes: ByteArray,

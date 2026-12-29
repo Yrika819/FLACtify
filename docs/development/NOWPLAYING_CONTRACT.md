@@ -144,6 +144,8 @@ track-bound data, and reset duration. Do not leave stale duration or artwork.
   item**. On item transition, idle, or queue removal, the value is dropped.
 - Paused seek publishes a new position immediately; it does not wait for playback to resume.
 - Position polling is stopped when paused, idle, ended, or disconnected.
+- While no screen of the app is visible, polling slows from 250 ms to 2.5 s. It still feeds the
+  saved resume point. Becoming visible publishes the position immediately.
 
 ## Shuffle and repeat rules
 

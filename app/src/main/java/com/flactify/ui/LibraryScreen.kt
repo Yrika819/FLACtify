@@ -3,9 +3,7 @@ package com.flactify.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,6 +50,7 @@ import com.flactify.viewmodel.RecommendedTrack
 import com.flactify.viewmodel.TrackData
 import com.flactify.viewmodel.Playlist
 import com.flactify.viewmodel.LibrarySearch
+import com.flactify.viewmodel.LibrarySearchIndex
 import com.flactify.viewmodel.M3uPlaylistCodec
 import com.flactify.viewmodel.toM3uPlaylist
 import com.flactify.viewmodel.TagEditFailureCategory
@@ -70,38 +69,17 @@ private enum class TrackSortMode(val label: String) {
 }
 
 @Composable
-fun rememberAudioAlbumArt(context: Context, uri: Uri): Any? {
-    var artBytes by remember(uri) { mutableStateOf<ByteArray?>(null) }
-    LaunchedEffect(uri) {
-        withContext(Dispatchers.IO) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
-                    retriever.setDataSource(fd.fileDescriptor)
-                    artBytes = retriever.embeddedPicture
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            } finally {
-                try { retriever.release() } catch (e: Exception) {}
-            }
-        }
-    }
-    return artBytes
-}
-
-@Composable
 fun ArtistGridIcon(tracks: List<TrackData>, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val distinctUris = remember(tracks) { tracks.map { it.uri }.distinct().take(4) }
+    val covers = remember(tracks) { tracks.asSequence().distinctBy { it.uri }.take(4).toList() }
     Surface(
         modifier = modifier.size(48.dp), shape = RoundedCornerShape(24.dp), color = Color(0x22FFFFFF)
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (distinctUris.isEmpty()) {
+            if (covers.isEmpty()) {
                 Icon(Icons.Default.Person, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
-            } else if (distinctUris.size == 1) {
-                val artData = rememberAudioAlbumArt(context, distinctUris[0])
+            } else if (covers.size == 1) {
+                val artData = rememberAlbumArtThumbnail(context, covers[0])
                 if (artData != null) {
                     AsyncImage(model = ImageRequest.Builder(context).data(artData).crossfade(true).build(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 } else {
@@ -111,21 +89,21 @@ fun ArtistGridIcon(tracks: List<TrackData>, modifier: Modifier = Modifier) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            rememberAudioAlbumArt(context, distinctUris[0])?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            rememberAlbumArtThumbnail(context, covers[0])?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         }
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            val uri = if (distinctUris.size > 1) distinctUris[1] else distinctUris[0]
-                            rememberAudioAlbumArt(context, uri)?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            val track = if (covers.size > 1) covers[1] else covers[0]
+                            rememberAlbumArtThumbnail(context, track)?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         }
                     }
                     Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            val uri = if (distinctUris.size > 2) distinctUris[2] else distinctUris[0]
-                            rememberAudioAlbumArt(context, uri)?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            val track = if (covers.size > 2) covers[2] else covers[0]
+                            rememberAlbumArtThumbnail(context, track)?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         }
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            val uri = if (distinctUris.size > 3) distinctUris[3] else distinctUris[distinctUris.size - 1]
-                            rememberAudioAlbumArt(context, uri)?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            val track = if (covers.size > 3) covers[3] else covers[covers.size - 1]
+                            rememberAlbumArtThumbnail(context, track)?.let { AsyncImage(model = it, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         }
                     }
                 }
@@ -282,27 +260,20 @@ fun LibraryScreen(
         TrackSortMode.TRACK_NUMBER -> tracks.sortedWith(compareBy<TrackData> { it.trackNumber?.substringBefore("/")?.toIntOrNull() ?: Int.MAX_VALUE }.thenBy { it.title.lowercase() })
     }
 
-    val allSongsList by remember(artistMap, favorites, showFavoritesOnly, searchQuery, sortMode) {
-        derivedStateOf {
-            var list = sortTracks(artistMap.values.flatten())
-            if (showFavoritesOnly) list = list.filter { favorites.contains(it.uri.toString()) }
-            if (searchQuery.isNotBlank()) {
-                val q = LibrarySearch.normalize(searchQuery)
-                list = list.filter { LibrarySearch.matchesNormalized(it, q) }
-            }
-            list
-        }
+    val allTracks = remember(artistMap) { artistMap.values.flatten() }
+    val searchIndex = remember(allTracks) { LibrarySearchIndex() }
+    val normalizedQuery = remember(searchQuery) {
+        if (searchQuery.isBlank()) "" else LibrarySearch.normalize(searchQuery)
     }
 
-    fun filterTracks(tracks: List<TrackData>): List<TrackData> {
-        var result = tracks
-        if (showFavoritesOnly) result = result.filter { favorites.contains(it.uri.toString()) }
-        if (searchQuery.isNotBlank()) {
-            val q = LibrarySearch.normalize(searchQuery)
-            result = result.filter { LibrarySearch.matchesNormalized(it, q) }
-        }
-        return result
+    fun isShown(track: TrackData): Boolean =
+        (!showFavoritesOnly || favorites.contains(track.uri.toString())) && searchIndex.matches(track, normalizedQuery)
+
+    val sortedSongs by remember(allTracks, sortMode) { derivedStateOf { sortTracks(allTracks) } }
+    val allSongsList by remember(allTracks, favorites, showFavoritesOnly, normalizedQuery, sortMode) {
+        derivedStateOf { sortedSongs.filter(::isShown) }
     }
+    val statsVersion by viewModel.statsVersion.collectAsState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (currentAlbumArt != null || nowPlayingArtworkUri != null) {
@@ -513,7 +484,9 @@ fun LibraryScreen(
                             PlaylistTabContent.List -> PlaylistsTab(
                                 viewModel = viewModel,
                                 playlists = playlists,
-                                allTracks = artistMap.values.flatten(),
+                                allTracks = allTracks,
+                                favorites = favorites,
+                                statsVersion = statsVersion,
                                 onShowPlaylist = { showPlaylistContent = it },
                                 onCreatePlaylist = { showCreatePlaylist = true },
                                 onCreateSmartPlaylist = { creatingSmartPlaylist = true },
@@ -523,16 +496,26 @@ fun LibraryScreen(
                                 transferMessage = playlistTransferMessage
                             )
                             is PlaylistTabContent.Tracks -> {
-                                val tracks = viewModel.getPlaylistTracks(content.playlistId, artistMap.values.flatten())
+                                val tracks = remember(content.playlistId, playlists, allTracks, favorites, statsVersion) {
+                                    viewModel.getPlaylistTracks(content.playlistId, allTracks)
+                                }
                                 SongLazyColumn(
                                     songs = tracks,
                                     viewModel = viewModel,
                                     onTrackLongClick = { editingTrack = it },
                                     onFavoriteClick = { viewModel.toggleFavorite(it.uri.toString()) },
                                     onPlayAction = { ctx, list, idx -> viewModel.playAllTrack(ctx, list, idx) },
-                                    onAddToPlaylist = {},
+                                    onAddToPlaylist = { showPlaylistPicker = it },
                                     onEnqueueEnd = { viewModel.enqueueAtEnd(it) },
-                                    onEnqueueNext = { viewModel.enqueueNext(it) }
+                                    onEnqueueNext = { viewModel.enqueueNext(it) },
+                                    onRemoveFromPlaylist = { index: Int ->
+                                        val uri = tracks[index].uri
+                                        viewModel.removeTrackFromPlaylist(
+                                            content.playlistId,
+                                            uri.toString(),
+                                            occurrence = tracks.take(index).count { it.uri == uri }
+                                        )
+                                    }.takeIf { playlists.any { it.id == content.playlistId && it.smartQuery == null } }
                                 )
                             }
                         }
@@ -548,7 +531,9 @@ fun LibraryScreen(
                         }
                         "artists" -> {
                             if (selectedArtist == null) {
-                                val filteredArtists = if (showFavoritesOnly || searchQuery.isNotEmpty()) artistMap.filter { (_, tracks) -> filterTracks(tracks).isNotEmpty() } else artistMap
+                                val filteredArtists = remember(artistMap, favorites, showFavoritesOnly, normalizedQuery, searchIndex) {
+                                    if (showFavoritesOnly || normalizedQuery.isNotEmpty()) artistMap.filter { (_, tracks) -> tracks.any(::isShown) } else artistMap
+                                }
                                 LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(filteredArtists.keys.toList()) { artistName ->
                                         val associatedTracks = filteredArtists[artistName] ?: emptyList()
@@ -564,14 +549,18 @@ fun LibraryScreen(
                                     }
                                 }
                             } else {
-                                val filteredSongs = sortTracks(filterTracks(artistMap[selectedArtist] ?: emptyList()))
+                                val filteredSongs = remember(artistMap, selectedArtist, favorites, showFavoritesOnly, normalizedQuery, searchIndex, sortMode) {
+                                    sortTracks((artistMap[selectedArtist] ?: emptyList()).filter(::isShown))
+                                }
                                 SongListHeader(isShuffleMode, repeatMode, viewModel)
                                 SongLazyColumn(songs = filteredSongs, viewModel = viewModel, onTrackLongClick = { editingTrack = it }, onFavoriteClick = { viewModel.toggleFavorite(it.uri.toString()) }, onPlayAction = { ctx, list, idx -> viewModel.playArtistTrack(ctx, list, idx) }, onAddToPlaylist = { showPlaylistPicker = it }, onEnqueueEnd = { viewModel.enqueueAtEnd(it) }, onEnqueueNext = { viewModel.enqueueNext(it) })
                             }
                         }
                         "albums" -> {
                             if (selectedAlbum == null) {
-                                val filteredAlbums = if (showFavoritesOnly || searchQuery.isNotEmpty()) albumMap.filter { (_, tracks) -> filterTracks(tracks).isNotEmpty() } else albumMap
+                                val filteredAlbums = remember(albumMap, favorites, showFavoritesOnly, normalizedQuery, searchIndex) {
+                                    if (showFavoritesOnly || normalizedQuery.isNotEmpty()) albumMap.filter { (_, tracks) -> tracks.any(::isShown) } else albumMap
+                                }
                                 LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     items(filteredAlbums.keys.toList()) { albumName ->
                                         val associatedTracks = filteredAlbums[albumName] ?: emptyList()
@@ -579,7 +568,7 @@ fun LibraryScreen(
                                         Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Color(0x12FFFFFF)).clickable { selectedAlbum = albumName }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Surface(modifier = Modifier.size(48.dp), shape = RoundedCornerShape(6.dp), color = Color(0x22FFFFFF)) {
                                                 Box(contentAlignment = Alignment.Center) {
-                                                    val art = firstTrack?.let { rememberAudioAlbumArt(context, it.uri) }
+                                                    val art = firstTrack?.let { rememberAlbumArtThumbnail(context, it) }
                                                     if (art != null) AsyncImage(model = art, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                                                     else Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White)
                                                 }
@@ -594,7 +583,9 @@ fun LibraryScreen(
                                     }
                                 }
                             } else {
-                                val filteredSongs = sortTracks(filterTracks(albumMap[selectedAlbum] ?: emptyList()))
+                                val filteredSongs = remember(albumMap, selectedAlbum, favorites, showFavoritesOnly, normalizedQuery, searchIndex, sortMode) {
+                                    sortTracks((albumMap[selectedAlbum] ?: emptyList()).filter(::isShown))
+                                }
                                 SongListHeader(isShuffleMode, repeatMode, viewModel)
                                 SongLazyColumn(songs = filteredSongs, viewModel = viewModel, onTrackLongClick = { editingTrack = it }, onFavoriteClick = { viewModel.toggleFavorite(it.uri.toString()) }, onPlayAction = { ctx, list, idx -> viewModel.playAlbumTrack(ctx, list, idx) }, onAddToPlaylist = { showPlaylistPicker = it }, onEnqueueEnd = { viewModel.enqueueAtEnd(it) }, onEnqueueNext = { viewModel.enqueueNext(it) })
                             }
@@ -635,7 +626,7 @@ fun LibraryScreen(
             M3uImportDialog(
                 bytes = bytes,
                 fileName = m3uImportName,
-                tracks = artistMap.values.flatten(),
+                tracks = allTracks,
                 playlists = playlists,
                 onDismiss = { m3uImportBytes = null },
                 onImport = { name, uris, replaceId ->
@@ -649,40 +640,19 @@ fun LibraryScreen(
 
 @Composable
 private fun RecommendationAlbumArt(url: String?, modifier: Modifier) {
-    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(url) {
-        if (url == null) return@LaunchedEffect
-        Log.d("FLACtify", "Downloading album art: $url")
-        withContext(Dispatchers.IO) {
-            var connection: java.net.HttpURLConnection? = null
-            try {
-                connection = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
-                connection.connect()
-                val code = connection.responseCode
-                Log.d("FLACtify", "Album art HTTP $code for $url")
-                if (code == 200) {
-                    val inputStream = connection.inputStream
-                    val decoded = BitmapFactory.decodeStream(inputStream)
-                    inputStream.close()
-                    Log.d("FLACtify", "Album art decoded: ${decoded != null}, ${decoded?.width}x${decoded?.height}")
-                    bitmap = decoded
-                }
-            } catch (e: Exception) {
-                Log.e("FLACtify", "Album art download failed: ${e::class.simpleName}: ${e.message}")
-            } finally {
-                connection?.disconnect()
-            }
-        }
-    }
+    // Coil keeps the pictures it has loaded, so scrolling does not download them again.
+    var loaded by remember(url) { mutableStateOf(false) }
 
     Box(contentAlignment = Alignment.Center, modifier = modifier) {
-        if (bitmap != null) {
-            Image(bitmap = bitmap!!.asImageBitmap(), contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+        if (!loaded) Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+        if (!url.isNullOrBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                onSuccess = { loaded = true }
+            )
         }
     }
 }
@@ -717,7 +687,7 @@ private fun RecommendationsTab(
         return
     }
 
-    if (error == "NETWORK_ERROR") {
+    if (error == "NETWORK_ERROR" && recommendations.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0x66FFFFFF), modifier = Modifier.size(36.dp))
@@ -775,6 +745,10 @@ private fun RecommendationsTab(
             }
         }
 
+        if (error != null) {
+            item { Text("更新できませんでした。前回のおすすめを表示しています。", color = Color(0xFFFFC107), fontSize = 12.sp) }
+        }
+
         grouped.forEach { (sourceArtist, tracks) ->
             item {
                 val header = if (sourceArtist.startsWith("genre:")) {
@@ -815,6 +789,8 @@ private fun PlaylistsTab(
     viewModel: PlayerViewModel,
     playlists: List<Playlist>,
     allTracks: List<TrackData>,
+    favorites: Set<String>,
+    statsVersion: Long,
     onShowPlaylist: (String) -> Unit,
     onCreatePlaylist: () -> Unit,
     onCreateSmartPlaylist: () -> Unit,
@@ -823,6 +799,21 @@ private fun PlaylistsTab(
     onExportM3u: (Playlist) -> Unit,
     transferMessage: String?
 ) {
+    var deleting by remember { mutableStateOf<Playlist?>(null) }
+    deleting?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("プレイリストを削除", color = Color.White, fontWeight = FontWeight.Bold) },
+            text = { Text("「${playlist.name}」を削除しますか？曲のファイルは削除されません。", color = Color.White) },
+            confirmButton = {
+                TextButton(onClick = { viewModel.deletePlaylist(playlist.id); deleting = null }) {
+                    Text("削除", color = Color(0xFFFF5252))
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("キャンセル", color = Color.White) } },
+            containerColor = Color(0xFF1E1E1E), shape = RoundedCornerShape(16.dp)
+        )
+    }
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -855,9 +846,12 @@ private fun PlaylistsTab(
                 ) {
                     Icon(Icons.Default.PlaylistPlay, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
                     Spacer(modifier = Modifier.width(12.dp))
+                    val trackCount = remember(playlist, allTracks, favorites, statsVersion) {
+                        viewModel.getPlaylistTracks(playlist.id, allTracks).size
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = playlist.name, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Text(text = "${viewModel.getPlaylistTracks(playlist.id, allTracks).size}曲", color = Color.LightGray, fontSize = 13.sp)
+                        Text(text = "${trackCount}曲", color = Color.LightGray, fontSize = 13.sp)
                     }
                     if (playlist.smartQuery != null) {
                         IconButton(onClick = { onEditSmartPlaylist(playlist) }) {
@@ -867,7 +861,7 @@ private fun PlaylistsTab(
                     IconButton(onClick = { onExportM3u(playlist) }) {
                         Icon(Icons.Default.FileUpload, contentDescription = "M3Uを書き出す", tint = Color(0xAAFFFFFF), modifier = Modifier.size(20.dp))
                     }
-                    IconButton(onClick = { viewModel.deletePlaylist(playlist.id) }) {
+                    IconButton(onClick = { deleting = playlist }) {
                         Icon(Icons.Default.Delete, contentDescription = "削除", tint = Color(0x66FFFFFF), modifier = Modifier.size(20.dp))
                     }
                 }
@@ -878,7 +872,9 @@ private fun PlaylistsTab(
 
 @Composable
 private fun PlaylistPickerDialog(viewModel: PlayerViewModel, track: TrackData, onDismiss: () -> Unit) {
-    val playlists by viewModel.playlists.collectAsState()
+    val allPlaylists by viewModel.playlists.collectAsState()
+    // A smart playlist picks its tracks by its conditions, so adding one would do nothing.
+    val playlists = allPlaylists.filter { it.smartQuery == null }
     var showNewPlaylist by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -965,7 +961,9 @@ private fun SongLazyColumn(
     songs: List<TrackData>, viewModel: PlayerViewModel,
     onTrackLongClick: (TrackData) -> Unit, onFavoriteClick: (TrackData) -> Unit,
     onPlayAction: (Context, List<TrackData>, Int) -> Unit, onAddToPlaylist: (TrackData) -> Unit,
-    onEnqueueEnd: (TrackData) -> Unit, onEnqueueNext: (TrackData) -> Unit
+    onEnqueueEnd: (TrackData) -> Unit, onEnqueueNext: (TrackData) -> Unit,
+    /** Takes the row's index; null where the list is not a playlist that the user filled. */
+    onRemoveFromPlaylist: ((Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val favorites by viewModel.favorites.collectAsState()
@@ -984,7 +982,7 @@ private fun SongLazyColumn(
             ) {
                 Surface(modifier = Modifier.size(48.dp), shape = RoundedCornerShape(6.dp), color = Color(0x22FFFFFF)) {
                     Box(contentAlignment = Alignment.Center) {
-                        val songArt = rememberAudioAlbumArt(context, trackData.uri)
+                        val songArt = rememberAlbumArtThumbnail(context, trackData)
                         if (songArt != null) AsyncImage(model = songArt, contentDescription = null, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                         else Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White)
                     }
@@ -1039,6 +1037,15 @@ private fun SongLazyColumn(
                                 showQueueMenu = false
                             }
                         )
+                        if (onRemoveFromPlaylist != null) {
+                            DropdownMenuItem(
+                                text = { Text("このプレイリストから外す") },
+                                onClick = {
+                                    showQueueMenu = false
+                                    onRemoveFromPlaylist(idx)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -1077,6 +1084,12 @@ fun TrackEditDialog(track: TrackData, viewModel: PlayerViewModel, onDismiss: () 
     var comment by remember { mutableStateOf(track.comment ?: "") }
     var selectBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var artworkSelectionError by remember { mutableStateOf(false) }
+    val savedCoverBytes = rememberAlbumArtThumbnail(context, track) ?: track.albumArtBytes
+    val savedCover = remember(savedCoverBytes) {
+        savedCoverBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+    }
+    val imageScope = rememberCoroutineScope()
+    var isLoadingImage by remember { mutableStateOf(false) }
 
     LaunchedEffect(track.uri, canEditMetadata) {
         formatCheckComplete = false
@@ -1087,11 +1100,17 @@ fun TrackEditDialog(track: TrackData, viewModel: PlayerViewModel, onDismiss: () 
 
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let { selectedUri ->
-            val bitmap = runCatching {
-                decodeArtworkBitmap(openInput = { context.contentResolver.openInputStream(selectedUri) })
-            }.getOrNull()
-            selectBitmap = bitmap
-            artworkSelectionError = bitmap == null
+            isLoadingImage = true
+            imageScope.launch {
+                val bitmap = withContext(Dispatchers.IO) {
+                    runCatching {
+                        decodeArtworkBitmap(openInput = { context.contentResolver.openInputStream(selectedUri) })
+                    }.getOrNull()
+                }
+                selectBitmap = bitmap
+                artworkSelectionError = bitmap == null
+                isLoadingImage = false
+            }
         }
     }
 
@@ -1122,7 +1141,7 @@ fun TrackEditDialog(track: TrackData, viewModel: PlayerViewModel, onDismiss: () 
                     )
                 }
                 Box(modifier = Modifier.size(120.dp).clip(RoundedCornerShape(8.dp)).clickable { imagePickerLauncher.launch("image/*") }.background(Color(0x33FFFFFF)), contentAlignment = Alignment.Center) {
-                    val bitmapToShow = selectBitmap ?: track.albumArtBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                    val bitmapToShow = selectBitmap ?: savedCover
                     if (bitmapToShow != null) Image(bitmap = bitmapToShow.asImageBitmap(), contentDescription = "ジャケット写真", modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     else Text("画像をタップして変更", color = Color.White, fontSize = 12.sp, style = androidx.compose.ui.text.TextStyle(textAlign = androidx.compose.ui.text.style.TextAlign.Center))
                 }
@@ -1143,7 +1162,7 @@ fun TrackEditDialog(track: TrackData, viewModel: PlayerViewModel, onDismiss: () 
         confirmButton = {
             Button(
                 onClick = { viewModel.updateTrackTags(context = context, trackUri = track.uri, title = title, artist = artist, album = album, trackNumber = trackNumber, genre = genre.takeIf { it.isNotBlank() }, year = year.takeIf { it.isNotBlank() }, composer = composer.takeIf { it.isNotBlank() }, albumArtist = albumArtist.takeIf { it.isNotBlank() }, discNumber = discNumber.takeIf { it.isNotBlank() }, comment = comment.takeIf { it.isNotBlank() }, artworkBitmap = selectBitmap) { if (it) onDismiss() } },
-                enabled = !isSavingMetadata && canEditMetadata && formatCheckComplete && formatAvailability == null,
+                enabled = !isSavingMetadata && !isLoadingImage && canEditMetadata && formatCheckComplete && formatAvailability == null,
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1DB954))
             ) {
                 if (isSavingMetadata) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
