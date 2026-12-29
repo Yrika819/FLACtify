@@ -531,7 +531,18 @@ class PlaybackController(
         )
     }
 
-    fun playPause() { player?.let { if (it.playWhenReady) it.pause() else it.play() } }
+    /**
+     * Media3 keeps `playWhenReady` true after the queue ends and after a stop command, for example
+     * from a headset or a dismissed notification. Nothing is playing then and the button shows
+     * "play", so the tap must start playback instead of only clearing that leftover request.
+     */
+    fun playPause() {
+        player?.let {
+            val stopped = it.playbackState == Player.STATE_ENDED ||
+                it.playbackState == Player.STATE_IDLE
+            if (it.playWhenReady && !stopped) it.pause() else it.play()
+        }
+    }
 
     fun enqueueNext(
         track: TrackData,

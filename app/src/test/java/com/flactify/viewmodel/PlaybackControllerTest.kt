@@ -27,6 +27,7 @@ class PlaybackControllerTest {
     @Test
     fun `playPause pauses when playback is requested during buffering`() {
         val player = mockk<MediaController>(relaxed = true)
+        every { player.playbackState } returns Player.STATE_BUFFERING
         every { player.isPlaying } returns false
         every { player.playWhenReady } returns true
         val controller = newController(player)
@@ -64,6 +65,21 @@ class PlaybackControllerTest {
 
         verify(exactly = 1) { player.play() }
         verify(exactly = 0) { player.pause() }
+    }
+
+    @Test
+    fun `playPause starts playback after the queue ended or was stopped`() {
+        listOf(Player.STATE_ENDED, Player.STATE_IDLE).forEach { state ->
+            val player = mockk<MediaController>(relaxed = true)
+            every { player.playbackState } returns state
+            every { player.playWhenReady } returns true
+            val controller = newController(player)
+
+            controller.playPause()
+
+            verify(exactly = 1) { player.play() }
+            verify(exactly = 0) { player.pause() }
+        }
     }
 
     @Test
