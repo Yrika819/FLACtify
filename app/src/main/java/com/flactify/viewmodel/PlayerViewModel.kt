@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.google.common.util.concurrent.MoreExecutors
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -159,6 +160,7 @@ class PlayerViewModel : ViewModel() {
     private var userLibraryController: UserLibraryController? = null
     private val statisticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private var recommendationController: RecommendationController? = null
+    private var onlineLyricsController: OnlineLyricsController? = null
     private var metadataExtractor: TrackMetadataExtractor? = null
     private var tagEditor: TagEditor? = null
     private var libraryScanner: LibraryScanner? = null
@@ -261,6 +263,22 @@ class PlayerViewModel : ViewModel() {
 
     private val _lyrics = MutableStateFlow<List<Pair<Long, String>>>(emptyList())
     val lyrics: StateFlow<List<Pair<Long, String>>> = _lyrics
+
+    private val _onlineLyrics = MutableStateFlow(OnlineLyricsState())
+    /** Lyrics from LRCLIB. Searched only by [searchOnlineLyrics], shown again from app storage. */
+    val onlineLyrics: StateFlow<OnlineLyricsState> = _onlineLyrics
+
+    fun showOnlineLyrics(trackUri: String?) {
+        onlineLyricsController?.show(trackUri)
+    }
+
+    fun searchOnlineLyrics(trackUri: String, query: LyricsQuery) {
+        onlineLyricsController?.search(trackUri, query)
+    }
+
+    fun removeOnlineLyrics(trackUri: String) {
+        onlineLyricsController?.remove(trackUri)
+    }
 
     private val _trackList = MutableStateFlow<List<String>>(emptyList())
     val trackList: StateFlow<List<String>> = _trackList
@@ -446,6 +464,14 @@ class PlayerViewModel : ViewModel() {
             ?: SpatialHrtfMixPercent.DEFAULT_PERCENT
         userLibraryController = UserLibraryController(appContext)
         recommendationController = RecommendationController(appContext)
+        // Built on the first search, so that starting the app does not pay for it.
+        val lrclib by lazy { LrclibClient() }
+        onlineLyricsController = OnlineLyricsController(
+            scope = viewModelScope,
+            state = _onlineLyrics,
+            store = OnlineLyricsStore { File(appContext.noBackupFilesDir, "online-lyrics") },
+            find = { lrclib.search(it) }
+        )
         metadataExtractor = TrackMetadataExtractor(appContext)
         tagEditor = TagEditor()
         audioSourceReader = AudioSourceReader(appContext)

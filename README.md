@@ -40,6 +40,17 @@ The Release/R8 result is from the unsigned `releaseValidation` variant; producti
 
 Last.fm recommendations are optional. Set `LASTFM_API_KEY` in `local.properties` or in the build environment; if omitted, the app builds without the integration key and recommendations report that the key is not configured. Do not commit real credentials. Any key included in an Android APK is extractable client configuration, **not a secret**.
 
+## Online lyrics (LRCLIB)
+
+When a song has neither embedded lyrics nor a matching `.lrc` file, the lyrics sheet offers a search in [LRCLIB](https://lrclib.net), a free lyrics database that needs no account or key.
+
+- **When:** only when the search button is pressed. Nothing is searched in the background or for other songs.
+- **What is sent:** the title, artist, album, and duration of the current song, which the sheet lists next to the button, and `FLACtify/<version>` as the User-Agent. Like any request, it also reveals the device's IP address to the service.
+- **What is stored:** the lyrics that were found, in the app's private storage, outside of Android backups. Music files are not changed. The sheet can delete the stored lyrics of a song.
+- **Limits:** requests are never retried automatically, and a `Retry-After` answer is respected.
+
+FLACtify uses the public API and includes no LRCLIB code or data. The lyrics belong to their respective owners.
+
 ## Release signing
 
 Production release signing is configured using local-only values, either in ignored `local.properties` or environment variables:
