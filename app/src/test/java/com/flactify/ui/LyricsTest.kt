@@ -191,6 +191,28 @@ class LyricsTest {
     }
 
     @Test
+    fun `online lyrics are used only when the file and its folder have none`() {
+        val online = listOf(1_000L to "online")
+        val own = listOf(1_000L to "own")
+        val missing = ExternalLyricsLoadResult(ExternalLyricsStatus.NOT_FOUND)
+        val found = ExternalLyricsLoadResult(ExternalLyricsStatus.FOUND, own)
+
+        assertEquals(online, lyricsForDisplay(emptyList(), missing, preferExternal = false, online = online))
+        assertEquals(own, lyricsForDisplay(own, missing, preferExternal = false, online = online))
+        assertEquals(own, lyricsForDisplay(emptyList(), found, preferExternal = false, online = online))
+    }
+
+    @Test
+    fun `the sheet names every value that a search sends`() {
+        val query = com.flactify.viewmodel.LyricsQuery("曲", "歌手", "アルバム", 233)
+        assertEquals("曲名「曲」、アーティスト「歌手」、アルバム「アルバム」、長さ 3:53", onlineLyricsDisclosure(query))
+        assertEquals(
+            "曲名「曲」、アーティスト「歌手」",
+            onlineLyricsDisclosure(query.copy(album = null, durationSeconds = null))
+        )
+    }
+
+    @Test
     fun `external lyrics of the previous track are not shown while the next ones load`() {
         val found = ExternalLyricsLoadResult(ExternalLyricsStatus.FOUND, listOf(1_000L to "first song"))
         val loaded = ExternalLyricsForTrack("first", found)

@@ -34,6 +34,10 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.flactify.audio.PcmEncoding
 import com.flactify.audio.PlaybackDiagnostics
+import com.flactify.viewmodel.CurrentTrack
+import com.flactify.viewmodel.LyricsQuery
+import com.flactify.viewmodel.OnlineLyricsState
+import com.flactify.viewmodel.OnlineLyricsStatus
 import com.flactify.viewmodel.PlayerViewModel
 import com.flactify.viewmodel.NowPlayingUiState
 import com.flactify.viewmodel.PositionState
@@ -91,7 +95,11 @@ fun PlayerScreen(
     val externalLyricsResult = loadedExternalLyrics.resultFor(trackLyricsKey)
     var useExternalLyrics by remember(trackLyricsKey) { mutableStateOf(false) }
     var lyricOffsetMs by remember(trackLyricsKey) { mutableLongStateOf(0L) }
-    val selectedLyrics = lyricsForDisplay(lyrics, externalLyricsResult, useExternalLyrics)
+    val trackUri = track?.identity?.uri?.toString()
+    LaunchedEffect(trackUri) { viewModel.showOnlineLyrics(trackUri) }
+    val publishedOnlineLyrics by viewModel.onlineLyrics.collectAsState()
+    val onlineLyrics = publishedOnlineLyrics.forTrack(trackUri)
+    val selectedLyrics = lyricsForDisplay(lyrics, externalLyricsResult, useExternalLyrics, onlineLyrics.lyrics)
     val isShuffleMode = nowPlaying.shuffleEnabled
     val repeatMode = nowPlaying.repeatMode
     val audioInfo by viewModel.audioInfo.collectAsState()
@@ -498,6 +506,8 @@ fun PlayerScreen(
                 embeddedLyrics = lyrics,
                 externalLyrics = externalLyricsResult.lyrics,
                 externalLyricsStatus = externalLyricsResult.status,
+                onlineLyrics = onlineLyrics,
+                track = track,
                 useExternalLyrics = useExternalLyrics,
                 onUseExternalLyricsChanged = { useExternalLyrics = it },
                 manualOffsetMs = lyricOffsetMs,
@@ -598,6 +608,8 @@ private fun LyricsBottomSheet(
     embeddedLyrics: List<Pair<Long, String>>,
     externalLyrics: List<Pair<Long, String>>,
     externalLyricsStatus: ExternalLyricsStatus,
+    onlineLyrics: OnlineLyricsState,
+    track: CurrentTrack?,
     useExternalLyrics: Boolean,
     onUseExternalLyricsChanged: (Boolean) -> Unit,
     manualOffsetMs: Long,
@@ -608,7 +620,8 @@ private fun LyricsBottomSheet(
     val lyrics = lyricsForDisplay(
         embeddedLyrics,
         ExternalLyricsLoadResult(externalLyricsStatus, externalLyrics),
-        useExternalLyrics
+        useExternalLyrics,
+        onlineLyrics.lyrics
     )
     val displayedLyrics = remember(lyrics, manualOffsetMs) {
         applyLyricsOffset(lyrics, manualOffsetMs)
@@ -637,7 +650,7 @@ private fun LyricsBottomSheet(
         ) {
             Text("歌詞", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(12.dp))
-            if (embeddedLyrics.isEmpty() && externalLyrics.isEmpty()) {
+            if (embeddedLyrics.isEmpty() && externalLyrics.isEmpty() && onlineLyrics.lyrics.isEmpty()) {
                 Text(
                     text = when (externalLyricsStatus) {
                         ExternalLyricsStatus.FOUND -> "この曲には歌詞がありません"
@@ -661,6 +674,15 @@ private fun LyricsBottomSheet(
                     },
                     color = Color(0x99FFFFFF),
                     fontSize = 12.sp
+                )
+            }
+            if (track != null && embeddedLyrics.isEmpty() && externalLyrics.isEmpty()) {
+                val trackUri = track.identity.uri.toString()
+                OnlineLyricsControls(
+                    state = onlineLyrics,
+                    query = LyricsQuery.of(track.title, track.artist, track.album, position.durationMs),
+                    onSearch = { viewModel.searchOnlineLyrics(trackUri, it) },
+                    onRemove = { viewModel.removeOnlineLyrics(trackUri) }
                 )
             }
             if (embeddedLyrics.isNotEmpty() && externalLyrics.isNotEmpty()) {
@@ -741,6 +763,48 @@ private fun LyricsBottomSheet(
                 }
             }
         }
+    }
+}
+
+/** Offers the online search with exactly what it sends, or tells where the shown lyrics are from. */
+@Composable
+private fun OnlineLyricsControls(
+    state: OnlineLyricsState,
+    query: LyricsQuery?,
+    onSearch: (LyricsQuery) -> Unit,
+    onRemove: () -> Unit
+) {
+    if (state.lyrics.isNotEmpty()) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "LRCLIBで見つけた歌詞を表示中",
+                color = Color(0x99FFFFFF),
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onRemove) { Text("この歌詞を消す") }
+        }
+        return
+    }
+    if (query == null) {
+        Text(
+            "曲名とアーティスト名がタグにある曲は、ネットで歌詞を探せます",
+            color = Color(0x99FFFFFF),
+            fontSize = 12.sp
+        )
+        return
+    }
+    val searching = state.status == OnlineLyricsStatus.SEARCHING
+    Button(onClick = { onSearch(query) }, enabled = !searching) {
+        Text(if (searching) "探しています…" else "ネットで歌詞を探す")
+    }
+    Text(
+        "押した時だけ、次の内容をLRCLIB（lrclib.net）に送ります: ${onlineLyricsDisclosure(query)}",
+        color = Color(0x99FFFFFF),
+        fontSize = 12.sp
+    )
+    onlineLyricsMessage(state.status)?.let {
+        Text(it, color = Color(0xCCFFFFFF), fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp))
     }
 }
 

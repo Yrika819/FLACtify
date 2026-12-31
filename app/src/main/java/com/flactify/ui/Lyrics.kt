@@ -4,6 +4,8 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.flactify.viewmodel.LrcParser
+import com.flactify.viewmodel.LyricsQuery
+import com.flactify.viewmodel.OnlineLyricsStatus
 import kotlinx.coroutines.CancellationException
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -46,12 +48,13 @@ internal data class ExternalLyricsForTrack(
 internal fun lyricsForDisplay(
     embedded: List<Pair<Long, String>>,
     external: ExternalLyricsLoadResult,
-    preferExternal: Boolean
+    preferExternal: Boolean,
+    online: List<Pair<Long, String>> = emptyList()
 ): List<Pair<Long, String>> = when {
     preferExternal && external.status == ExternalLyricsStatus.FOUND -> external.lyrics
     embedded.isNotEmpty() -> embedded
     external.status == ExternalLyricsStatus.FOUND -> external.lyrics
-    else -> emptyList()
+    else -> online
 }
 
 private data class ExternalLyricsDocument(
@@ -401,3 +404,20 @@ private fun safeAdd(first: Long, second: Long): Long = try {
 
 private const val DEFAULT_READ_BUFFER_BYTES = 8 * 1024
 private const val MAX_EXTERNAL_LYRICS_BYTES = 1 * 1024 * 1024
+
+/** Names every value of [query], so the sheet cannot promise less than a search sends. */
+internal fun onlineLyricsDisclosure(query: LyricsQuery): String = listOfNotNull(
+    "曲名「${query.title}」",
+    "アーティスト「${query.artist}」",
+    query.album?.let { "アルバム「$it」" },
+    query.durationSeconds?.let { String.format(java.util.Locale.US, "長さ %d:%02d", it / 60, it % 60) }
+).joinToString("、")
+
+internal fun onlineLyricsMessage(status: OnlineLyricsStatus): String? = when (status) {
+    OnlineLyricsStatus.IDLE, OnlineLyricsStatus.SEARCHING, OnlineLyricsStatus.FOUND -> null
+    OnlineLyricsStatus.INSTRUMENTAL -> "歌のない曲として登録されています"
+    OnlineLyricsStatus.NOT_FOUND -> "この曲の歌詞は見つかりませんでした"
+    OnlineLyricsStatus.BUSY -> "LRCLIBが混み合っています。しばらく待ってから試してください"
+    OnlineLyricsStatus.OFFLINE -> "通信できませんでした。接続を確かめてください"
+    OnlineLyricsStatus.FAILED -> "歌詞を取得できませんでした"
+}
